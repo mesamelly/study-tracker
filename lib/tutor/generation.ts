@@ -2,10 +2,10 @@ import { z } from "zod";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
-import { all, id, now, owned, run, safeFile, sqlite } from "../db";
+import { all, id, now, one, owned, run, safeFile, sqlite } from "../db";
 import { skills } from "../types";
 import { sourceContext, tutorContext, validateCitations } from "../retrieval";
-import { structured } from "./provider";
+import { structured, provider, type TutorProvider } from "./provider";
 import { saveLesson } from "../store";
 import { inventoryBatches, learningText } from "../retrieval/source-text";
 export const edgeTypes = [
@@ -316,18 +316,49 @@ export function acceptInventory(
   })();
   return inventory.concepts.length;
 }
-export async function generateLesson(
+export type LessonEvent =
+  | { type: "status"; text: string }
+  | { type: "draft"; markdown: string }
+  | { type: "done"; markdown: string };
+
+const lessonRuntime = globalThis as typeof globalThis & {
+  studygraphLessonRuns?: Set<string>;
+};
+const lessonRuns = (lessonRuntime.studygraphLessonRuns ||= new Set<string>());
+
+export async function* streamLesson(
   courseId: string,
   conceptId: string,
   signal?: AbortSignal,
-) {
+  engine: TutorProvider = provider(),
+): AsyncGenerator<LessonEvent> {
   const concept = owned("concepts", courseId, conceptId);
-  const schema = z.object({ markdown: z.string().min(200) });
-  const data = await structured(
-    courseId,
-    tutorContext(
+  const key = `${courseId}:${conceptId}`;
+  if (lessonRuns.has(key))
+    throw new Error(
+      "This concept already has a lesson being written. Stop it before starting another.",
+    );
+  lessonRuns.add(key);
+  const timeout = AbortSignal.timeout(240000);
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const latestRevision = () =>
+    one(
+      "SELECT id FROM concept_revisions WHERE course_id=? AND concept_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
       courseId,
-      `Write a finished lesson for ${concept.title}, following the trusted tutor instructions. Your deliverable is only the lesson Markdown in the required response object; the application saves it. Begin teaching immediately without repeating the page title, adding a draft label, or discussing tools or persistence.
+      conceptId,
+    )?.id;
+  let markdown = "";
+  let lastSentAt = 0;
+  try {
+    const baseRevision = latestRevision();
+    combined.throwIfAborted();
+    yield {
+      type: "status",
+      text: "Preparing the lesson from your course sources…",
+    };
+    const prompt = tutorContext(
+      courseId,
+      `Write a finished lesson for ${concept.title}, following the trusted tutor instructions. Return the lesson as plain Markdown, without a JSON wrapper or an enclosing Markdown code fence; the application saves it. Begin teaching immediately without repeating the page title, adding a draft label, or discussing tools or persistence.
 
 Develop one coherent argument. Choose a deductive route (central claim, necessary assumptions, derivation, consequences) or an inductive route (concrete problem, a pattern or obstacle, the general principle, its justification). Decide the argument before writing. Every section must follow from a question or result in the preceding section. Use substantive headings and connected prose, and reuse a running example where useful. Do not force the lesson into a checklist of intuition, motivation, background, definitions, examples, and misconceptions. Do not add stock transitions, rhetorical slogans, repeated previews, or a redundant concluding summary.
 
@@ -335,19 +366,75 @@ Preserve depth: introduce notation and tensor shapes when they become necessary;
 
 Ground course-specific claims in the supplied sources. Label constructed examples and supplementary background. Use exact source citation links. Include original figures with ![Original slide, descriptive caption](/api/figure/PAGE_ID?course=COURSE_ID) where they help the argument, using real page IDs. Do not invent source content. Use $...$ for inline math and $$ on separate lines for display math.`,
       conceptId,
-    ),
-    schema,
-    signal,
-  );
-  data.markdown = data.markdown.replace(/(\]\([^)]+\))\s*·\s*(?=\[)/g, "$1, ");
-  validateCitations(courseId, data.markdown);
-  for (const m of data.markdown.matchAll(/\/api\/figure\/([\w-]+)/g))
-    owned("source_pages", courseId, m[1]);
-  saveLesson(
-    courseId,
-    conceptId,
-    data.markdown,
-    "AI generated from cited course sources",
-  );
-  return data.markdown;
+    );
+    for await (const event of engine.stream({
+      courseId,
+      prompt,
+      signal: combined,
+      incremental: true,
+      readOnlyTools: true,
+    })) {
+      combined.throwIfAborted();
+      if (event.type === "status") yield event;
+      if (event.type === "text") {
+        markdown = event.text;
+        // Forward real provider output at a readable rendering cadence.
+        if (!lastSentAt || Date.now() - lastSentAt >= 150) {
+          lastSentAt = Date.now();
+          yield { type: "draft", markdown };
+        }
+      }
+    }
+    combined.throwIfAborted();
+    yield {
+      type: "status",
+      text: "Checking sources and saving the new revision…",
+    };
+    markdown = z
+      .string()
+      .trim()
+      .min(200)
+      .max(500000)
+      .parse(markdown)
+      .replace(/^```(?:markdown|md)\s*\n([\s\S]*?)\n```\s*$/, "$1")
+      .replace(/(\]\([^)]+\))\s*·\s*(?=\[)/g, "$1, ");
+    validateCitations(courseId, markdown);
+    for (const m of markdown.matchAll(/\/api\/figure\/([\w-]+)/g))
+      owned("source_pages", courseId, m[1]);
+    combined.throwIfAborted();
+    sqlite.transaction(() => {
+      if (
+        latestRevision() !== baseRevision ||
+        owned("concepts", courseId, conceptId).lesson !== concept.lesson
+      )
+        throw new Error(
+          "The saved lesson changed while this draft was being written. Your newer saved lesson has been preserved.",
+        );
+      saveLesson(
+        courseId,
+        conceptId,
+        markdown,
+        "AI generated from cited course sources",
+      );
+    })();
+    yield { type: "done", markdown };
+  } catch (error) {
+    if (timeout.aborted && !signal?.aborted)
+      throw new Error(
+        "Lesson generation exceeded four minutes. Your saved lesson is unchanged.",
+      );
+    throw error;
+  } finally {
+    lessonRuns.delete(key);
+  }
+}
+
+export async function generateLesson(
+  courseId: string,
+  conceptId: string,
+  signal?: AbortSignal,
+) {
+  for await (const event of streamLesson(courseId, conceptId, signal))
+    if (event.type === "done") return event.markdown;
+  throw new Error("Lesson generation ended before completion");
 }

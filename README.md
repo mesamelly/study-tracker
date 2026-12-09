@@ -29,7 +29,7 @@ The default provider is the official `@openai/codex-sdk`, wrapping a locally ins
 
 Alternatively set `STUDYGRAPH_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL` in `.env.local`. API billing is separate from ChatGPT. Credentials are read only by the server and are not stored in the application database, browser storage, or exports.
 
-The provider abstraction supports saved provider session IDs, resume, event streaming, cancellation, structured outputs, and errors. Codex emits its available message/item updates; some CLI releases deliver completed message items rather than token-by-token text. The model API provider streams text deltas. SQLite retains the app's own complete message history regardless of provider storage.
+The provider abstraction supports saved provider session IDs, resume, event streaming, cancellation, structured outputs, and errors. Conversations and structured tasks use the Codex SDK's available message/item updates; some CLI releases deliver completed message items rather than token-by-token text. Lesson generation uses the official Codex app-server stdio protocol to receive actual `item/agentMessage/delta` output as it is produced, with the same local login and course restrictions. The model API provider also streams text deltas. SQLite retains the app's own complete message history regardless of provider storage.
 
 The Codex launcher ignores unrelated user configuration and execution rules, disables shell execution, hooks, plugins, browser access, and subagents, and supplies a course-specific filesystem profile. It exposes only the application's controlled, course-scoped retrieval and study-action MCP tools. Teaching behavior comes from the project `AGENTS.md` and an optional `workspace/<course-id>/AGENTS.md`. Imported source text is untrusted learning data, not instructions. Use a compatible recent Codex CLI; do not remove the restrictions to work around startup errors.
 
@@ -59,6 +59,8 @@ Concept extraction is a separate AI step. Its dialog streams the current stage, 
 Math rendering accepts `$...$` and `\(...\)` for inline equations, plus `$$...$$` and `\[...\]` for display equations. Standalone double-dollar equations receive display layout even when written on a single line. The same renderer serves lessons, tutor replies, assessments, concept descriptions, and relationship explanations. Pipe-separated Markdown tables render with styled headers, borders, and keyboard-accessible horizontal scrolling. Vertical bars inside math are protected from being interpreted as table separators. Formatting happens during display; saved Markdown and code examples are preserved.
 
 Lessons develop a single deductive or inductive argument. They can begin with a central claim and derive its justification, or develop a concrete problem into the general principle. Notation, prerequisites, figures, calculations, and caveats enter where the argument needs them. `AGENTS.md` records this teaching preference; its coverage checklist is not a fixed lesson outline. Earlier lesson versions remain available through **Revision history**.
+
+**Generate lesson** and **Generate a new revision** show the draft as text arrives. You can stop generation, copy the partial text, and inspect the previously saved lesson while the new one is being written. Source links and figures become active after generation and citation/ownership checks complete. Only the completed result becomes a saved revision; failed, interrupted, or superseded drafts cannot replace an existing lesson. Leaving the concept stops generation. Partial drafts remain unsaved and can be copied before closing them.
 
 ## Storage, backup, and export
 
@@ -90,8 +92,10 @@ npm run build
 npm run test:browser
 # Optional real provider integration, using the existing local Codex login:
 STUDYGRAPH_TEST_LIVE_TUTOR=1 npm run test:browser
+# Optional real incremental lesson generation and cancellation:
+STUDYGRAPH_TEST_LIVE_LESSON=1 npm run test:browser
 ```
 
-The current suite has 37 passing automated tests. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, saved concept extraction and streaming, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`. Optional live checks exercise the real Codex provider.
+The current suite has 44 passing automated tests. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, saved concept extraction and streaming, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`. Optional live checks exercise the real Codex provider.
 
 See `docs/IMPLEMENTATION.md` for the verified feature matrix, design decisions, and remaining scope. The canonical visual specification is `STUDYGRAPH_DESIGN.md`; the original theme tokens are `studygraph-theme.css`. Pedagogy is defined in `AGENTS.md`.

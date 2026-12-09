@@ -5,6 +5,7 @@ import { Codex } from "@openai/codex-sdk";
 import OpenAI from "openai";
 import { z } from "zod";
 import { workspace } from "../db";
+import { streamCodex } from "./codex-stream";
 export type ProviderRequest = {
   courseId: string;
   conversationId?: string;
@@ -12,6 +13,8 @@ export type ProviderRequest = {
   sessionId?: string;
   signal?: AbortSignal;
   schema?: z.ZodType;
+  incremental?: boolean;
+  readOnlyTools?: boolean;
 };
 export type ProviderEvent =
   | { type: "text"; text: string }
@@ -61,31 +64,30 @@ class CodexProvider implements TutorProvider {
   async *stream(request: ProviderRequest): AsyncGenerator<ProviderEvent> {
     const directory = path.join(workspace, request.courseId);
     fs.mkdirSync(directory, { recursive: true });
-    const client = new Codex({
-      codexPathOverride: path.join(process.cwd(), "scripts/codex-tutor.sh"),
-      config: {
-        features: {
-          shell_tool: false,
-          unified_exec: false,
-          plugins: false,
-          apps: false,
-          hooks: false,
-          multi_agent: false,
-          multi_agent_v2: false,
-          browser_use: false,
-          computer_use: false,
-          image_generation: false,
-          view_image: false,
-        },
-        agents: { enabled: false },
-        project_doc_max_bytes: 0,
-        project_root_markers: [],
-        web_search: "disabled",
-        default_permissions: "studygraph",
-        mcp_servers: {
-          studygraph: {
-            default_tools_approval_mode: "auto",
-            enabled_tools: request.schema
+    const config = {
+      features: {
+        shell_tool: false,
+        unified_exec: false,
+        plugins: false,
+        apps: false,
+        hooks: false,
+        multi_agent: false,
+        multi_agent_v2: false,
+        browser_use: false,
+        computer_use: false,
+        image_generation: false,
+        view_image: false,
+      },
+      agents: { enabled: false },
+      project_doc_max_bytes: 0,
+      project_root_markers: [],
+      web_search: "disabled",
+      default_permissions: "studygraph",
+      mcp_servers: {
+        studygraph: {
+          default_tools_approval_mode: "auto",
+          enabled_tools:
+            request.schema || request.readOnlyTools
               ? [
                   "search_course_materials",
                   "retrieve_concept",
@@ -105,31 +107,50 @@ class CodexProvider implements TutorProvider {
                   "generate_concept_lesson",
                   "save_explanation",
                 ],
-            tools: {
-              generate_assessment_question: { approval_mode: "approve" },
-              evaluate_assessment_answer: { approval_mode: "approve" },
-              assessment_help: { approval_mode: "approve" },
-              generate_concept_lesson: { approval_mode: "approve" },
-              save_explanation: { approval_mode: "approve" },
-            },
-            tool_timeout_sec: 240,
-            command: process.execPath,
-            args: [
-              "--import",
-              path.join(process.cwd(), "node_modules/tsx/dist/loader.mjs"),
-              path.join(process.cwd(), "scripts/tutor-tools.ts"),
-            ],
-            cwd: process.cwd(),
-            env: {
-              STUDYGRAPH_COURSE_ID: request.courseId,
-              STUDYGRAPH_DATA_DIR:
-                process.env.STUDYGRAPH_DATA_DIR || process.cwd(),
-              STUDYGRAPH_CONVERSATION_ID: request.conversationId || "",
-            },
-            startup_timeout_sec: 30,
+          tools: {
+            generate_assessment_question: { approval_mode: "approve" },
+            evaluate_assessment_answer: { approval_mode: "approve" },
+            assessment_help: { approval_mode: "approve" },
+            generate_concept_lesson: { approval_mode: "approve" },
+            save_explanation: { approval_mode: "approve" },
           },
+          tool_timeout_sec: 240,
+          command: process.execPath,
+          args: [
+            "--import",
+            path.join(process.cwd(), "node_modules/tsx/dist/loader.mjs"),
+            path.join(process.cwd(), "scripts/tutor-tools.ts"),
+          ],
+          cwd: process.cwd(),
+          env: {
+            STUDYGRAPH_COURSE_ID: request.courseId,
+            STUDYGRAPH_DATA_DIR:
+              process.env.STUDYGRAPH_DATA_DIR || process.cwd(),
+            STUDYGRAPH_CONVERSATION_ID: request.conversationId || "",
+          },
+          startup_timeout_sec: 30,
         },
       },
+    };
+    if (request.incremental) {
+      yield* streamCodex(request, directory, {
+        ...config,
+        permissions: {
+          studygraph: {
+            filesystem: {
+              ":root": "deny",
+              ":minimal": "read",
+              [directory]: "read",
+            },
+            network: { enabled: false },
+          },
+        },
+      });
+      return;
+    }
+    const client = new Codex({
+      codexPathOverride: path.join(process.cwd(), "scripts/codex-tutor.sh"),
+      config,
       configOverrides: [
         `permissions.studygraph.filesystem={":root"="deny",":minimal"="read",${JSON.stringify(directory)}="read"}`,
         "permissions.studygraph.network.enabled=false",
@@ -172,7 +193,7 @@ class CodexProvider implements TutorProvider {
         )
           yield {
             type: "status",
-            text: `Retrieving course context: ${event.item.tool}`,
+            text: "Reading relevant course material…",
           };
       }
     }

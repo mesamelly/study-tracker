@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   BookmarkSimpleIcon,
   LightningIcon,
@@ -23,11 +23,14 @@ import {
   TitleBlock,
   useSG,
   dateLabel,
+  writeLesson,
+  Loading,
 } from "./shared";
 import { GradientPlayground } from "./playground";
 import { skillLabels, type Skill } from "@/lib/types";
 export default function Lesson() {
-  const { data, location, task, busy, refresh, go, ask, openModal } = useSG();
+  const { data, location, task, busy, refresh, go, ask, openModal, setNotice } =
+    useSG();
   const c = data.concepts.find((x) => x.id === location.concept)!;
   const course = data.courses.find((x) => x.id === location.course)!;
   const lecture = data.lectures.find((l) => l.id === c?.lecture_id);
@@ -38,6 +41,25 @@ export default function Lesson() {
     [edit, setEdit] = useState(false),
     [markdown, setMarkdown] = useState(""),
     [revisions, setRevisions] = useState<any[] | null>(null);
+  const writer = useRef<AbortController | null>(null);
+  const [writing, setWriting] = useState(false);
+  const [lessonDraft, setLessonDraft] = useState<string | null>(null);
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [writingStatus, setWritingStatus] = useState("");
+  const [writingError, setWritingError] = useState("");
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  useEffect(() => {
+    setLessonDraft(null);
+    setDraftSaved(false);
+    setWriting(false);
+    setWritingError("");
+    setWritingStatus("");
+    setElapsedSeconds(0);
+    return () => {
+      writer.current?.abort();
+      writer.current = null;
+    };
+  }, [c?.id]);
   useEffect(() => {
     setTab("Learn");
     setSelected("");
@@ -66,6 +88,62 @@ export default function Lesson() {
       setNotes(await api("notes", { courseId: course.id, conceptId: c.id }));
       setNote("");
     }, "Saving annotation");
+  const startWriting = () =>
+    task(
+      async () => {
+        const controller = new AbortController();
+        writer.current = controller;
+        setWriting(true);
+        setLessonDraft("");
+        setDraftSaved(false);
+        setWritingError("");
+        setWritingStatus("Starting the lesson…");
+        setElapsedSeconds(0);
+        let saved = false;
+        try {
+          await writeLesson(
+            { courseId: course.id, conceptId: c.id },
+            (event) => {
+              if (writer.current !== controller) return;
+              setElapsedSeconds(event.elapsedSeconds);
+              if (event.type === "status") setWritingStatus(event.text);
+              if (event.type === "draft" || event.type === "done")
+                setLessonDraft(event.markdown);
+              if (event.type === "draft")
+                setWritingStatus("Writing the lesson…");
+              if (event.type === "done") {
+                saved = true;
+                setDraftSaved(true);
+              }
+            },
+            controller.signal,
+          );
+          await refresh();
+          if (writer.current === controller) {
+            setLessonDraft(null);
+            setWritingStatus("");
+          }
+        } catch (error) {
+          if (writer.current !== controller) return;
+          setWritingError(
+            saved
+              ? "The lesson was saved, but this view could not refresh. Reload the page to load it."
+              : controller.signal.aborted
+                ? "Generation stopped. This partial draft has not been saved as a lesson."
+                : error instanceof Error
+                  ? error.message
+                  : String(error),
+          );
+          setWritingStatus("");
+        } finally {
+          if (writer.current === controller) {
+            writer.current = null;
+            setWriting(false);
+          }
+        }
+      },
+      c.lesson ? "Writing a new lesson revision" : "Writing your lesson",
+    );
   const tabs = [
     "Learn",
     "Practice",
@@ -199,7 +277,79 @@ export default function Lesson() {
         )}
         {tab === "Learn" && (
           <>
-            {!c.lesson ? (
+            {lessonDraft !== null ? (
+              <div className="lesson-draft" aria-busy={writing}>
+                <div className="lesson-writing-banner">
+                  <InlineInfoBlock>
+                    <div className="actions wrap">
+                      <strong>
+                        {writing
+                          ? "Writing your lesson"
+                          : draftSaved
+                            ? "Saved lesson"
+                            : "Unsaved draft"}
+                      </strong>
+                      {writing ? (
+                        <Button onClick={() => writer.current?.abort()}>
+                          Stop generation
+                        </Button>
+                      ) : (
+                        <Button
+                          onClick={() => {
+                            setLessonDraft(null);
+                            setWritingError("");
+                          }}
+                        >
+                          Close draft
+                        </Button>
+                      )}
+                      {!!lessonDraft && (
+                        <Button
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(lessonDraft);
+                              setNotice("Draft copied.");
+                            } catch {
+                              setNotice(
+                                "The draft could not be copied. Select and copy its text instead.",
+                              );
+                            }
+                          }}
+                        >
+                          Copy text
+                        </Button>
+                      )}
+                    </div>
+                    {writing && (
+                      <p role="status">
+                        {writingStatus} {elapsedSeconds} seconds elapsed.
+                      </p>
+                    )}
+                    <p>
+                      {draftSaved
+                        ? "This revision has been saved."
+                        : "Source links and figures appear when saved. Leaving this concept stops generation."}
+                    </p>
+                    {writingError && (
+                      <p className="error" role="alert">
+                        {writingError}
+                      </p>
+                    )}
+                  </InlineInfoBlock>
+                </div>
+                {lessonDraft ? (
+                  <Markdown draft={!draftSaved}>{lessonDraft}</Markdown>
+                ) : writing ? (
+                  <Loading>Waiting for the first words…</Loading>
+                ) : null}
+                {!!c.lesson && (
+                  <details className="saved-lesson-during-writing">
+                    <summary>Previously saved lesson</summary>
+                    <Markdown>{c.lesson}</Markdown>
+                  </details>
+                )}
+              </div>
+            ) : !c.lesson ? (
               <Empty title="Build your concept lesson">
                 <span>
                   <Markdown inline>
@@ -216,24 +366,14 @@ export default function Lesson() {
             <div className="actions wrap">
               <Button
                 primary
-                disabled={!!busy}
-                onClick={() =>
-                  task(
-                    async () => {
-                      await api("generateLesson", {
-                        courseId: course.id,
-                        conceptId: c.id,
-                      });
-                      await refresh();
-                    },
-                    c.lesson ? "Revising lesson" : "Generating lesson",
-                  )
-                }
+                disabled={!!busy || writing}
+                onClick={startWriting}
               >
                 <LightningIcon />
                 {c.lesson ? "Generate a new revision" : "Generate lesson"}
               </Button>
               <Button
+                disabled={writing}
                 onClick={() => {
                   setMarkdown(c.lesson || `# ${c.title}\n\n`);
                   setEdit(true);
@@ -243,6 +383,7 @@ export default function Lesson() {
                 Edit lesson
               </Button>
               <Button
+                disabled={writing}
                 onClick={() =>
                   task(async () => {
                     setRevisions(

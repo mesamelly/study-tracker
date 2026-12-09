@@ -965,6 +965,24 @@ button.primary:hover:not(:disabled) {
   font-size: inherit;
   line-height: inherit;
 }
+.lesson-writing-banner {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin-bottom: 20px;
+  background: var(--sg-surface);
+}
+.lesson-writing-banner p {
+  margin: 8px 0 0;
+}
+.lesson-writing-banner .actions {
+  justify-content: space-between;
+}
+.saved-lesson-during-writing {
+  margin: 24px 0;
+  padding: 12px;
+  border: 1px solid var(--sg-border);
+}
 .prose h1 {
   font-size: 1.7rem;
 }

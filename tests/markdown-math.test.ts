@@ -113,3 +113,16 @@ test("vertical bars in table mathematics do not create extra columns", () => {
   assert.ok(html.includes("∥"));
   assert.ok(!html.includes("katex-error"));
 });
+
+test("unfinished lesson drafts do not activate source links or fetch figures before validation", () => {
+  const source =
+    "A draft with $x^2$, [a citation](/?view=sources&source=unknown&page=1), and ![An original figure](/api/figure/unknown?course=unknown).";
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source, draft: true }),
+  );
+  assert.ok(html.includes('class="katex"'));
+  assert.ok(html.includes("a citation"));
+  assert.ok(html.includes("An original figure"));
+  assert.ok(!html.includes("<a "));
+  assert.ok(!html.includes("<img"));
+});

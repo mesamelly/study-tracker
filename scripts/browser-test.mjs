@@ -489,6 +489,144 @@ try {
   checks.push(
     "Full server restart preserves sources, lesson, notes, attempts and conversations",
   );
+  if (process.env.STUDYGRAPH_TEST_LIVE_LESSON === "1") {
+    browser = await chromium.launch({ channel: "chrome", headless: true });
+    const liveContext = await browser.newContext({
+      viewport: { width: 1440, height: 1000 },
+    });
+    const livePage = await liveContext.newPage();
+    testPage = livePage;
+    livePage.on("pageerror", (error) => errors.push(error.message));
+    const lessonConcept = await action("createConcept", {
+      courseId,
+      lectureId,
+      title: "Streaming chain rule",
+      description:
+        "Develop one running example to explain why derivatives of a composition multiply.",
+      skills: ["application"],
+    });
+    const lessonUrl = `${url}/?view=concept&course=${courseId}&lecture=${lectureId}&concept=${lessonConcept.id}`;
+    await livePage.goto(lessonUrl);
+    await livePage
+      .getByRole("heading", { name: "Streaming chain rule", exact: true })
+      .waitFor();
+    const started = Date.now();
+    await livePage
+      .getByRole("button", { name: "Generate lesson", exact: true })
+      .click();
+    await livePage.waitForFunction(
+      () =>
+        (document.querySelector(".lesson-draft > .prose")?.textContent
+          ?.length || 0) > 25,
+      undefined,
+      { timeout: 180000 },
+    );
+    const firstPreviewMs = Date.now() - started;
+    const firstLength = await livePage
+      .locator(".lesson-draft > .prose")
+      .evaluate((node) => node.textContent.length);
+    await livePage.waitForFunction(
+      (length) =>
+        (document.querySelector(".lesson-draft > .prose")?.textContent
+          ?.length || 0) >
+        length + 15,
+      firstLength,
+      { timeout: 30000 },
+    );
+    const beforeDone = await action("snapshot", { courseId });
+    assert.equal(
+      beforeDone.concepts.find((item) => item.id === lessonConcept.id).lesson,
+      null,
+    );
+    await screenshot(livePage, "lesson-streaming-light");
+    await livePage
+      .getByLabel("Appearance", { exact: true })
+      .selectOption("dark");
+    await screenshot(livePage, "lesson-streaming-dark");
+    await livePage
+      .locator(".lesson-draft")
+      .waitFor({ state: "detached", timeout: 240000 });
+    const completed = await action("snapshot", { courseId });
+    const savedLesson = completed.concepts.find(
+      (item) => item.id === lessonConcept.id,
+    ).lesson;
+    assert.ok(savedLesson.length >= 200);
+    assert.equal(
+      (await action("revisions", { courseId, conceptId: lessonConcept.id }))
+        .length,
+      1,
+    );
+    assert.equal(
+      await livePage.locator(".lesson-content .katex-error").count(),
+      0,
+    );
+    const generationMs = Date.now() - started;
+    await screenshot(livePage, "lesson-streamed-complete-dark");
+    checks.push(
+      "Real Codex text appears and grows before a validated lesson revision is saved",
+    );
+    await livePage
+      .getByRole("button", { name: "Generate a new revision", exact: true })
+      .click();
+    await livePage.waitForFunction(
+      () =>
+        (document.querySelector(".lesson-draft > .prose")?.textContent
+          ?.length || 0) > 25,
+      undefined,
+      { timeout: 180000 },
+    );
+    await livePage
+      .getByRole("button", { name: "Stop generation", exact: true })
+      .click();
+    await livePage
+      .getByRole("button", { name: "Close draft", exact: true })
+      .waitFor();
+    await livePage
+      .getByText(
+        "Generation stopped. This partial draft has not been saved as a lesson.",
+        { exact: true },
+      )
+      .waitFor();
+    await livePage.waitForTimeout(1800);
+    const stopped = await action("snapshot", { courseId });
+    assert.equal(
+      stopped.concepts.find((item) => item.id === lessonConcept.id).lesson,
+      savedLesson,
+    );
+    assert.equal(
+      (await action("revisions", { courseId, conceptId: lessonConcept.id }))
+        .length,
+      1,
+    );
+    await screenshot(livePage, "lesson-streaming-stopped-dark");
+    await audit(livePage, "lesson-streaming-stopped-dark");
+    await livePage
+      .getByRole("button", { name: "Close draft", exact: true })
+      .click();
+    checks.push(
+      "Stopping a real partial generation preserves the previous lesson and revision history",
+    );
+    const blocked = await fetch(url + "/api/lesson", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ courseId: b.id, conceptId: lessonConcept.id }),
+    });
+    assert.equal(blocked.status, 400);
+    await fs.writeFile(
+      "artifacts/lesson-streaming-live-report.json",
+      JSON.stringify(
+        {
+          firstPreviewMs,
+          generationMs,
+          characters: savedLesson.length,
+          cancellationPreservedLesson: true,
+          crossCourseRejected: true,
+        },
+        null,
+        2,
+      ),
+    );
+  }
   const report = { checks, errors, violations };
   await fs.writeFile(
     "artifacts/browser-report.json",
