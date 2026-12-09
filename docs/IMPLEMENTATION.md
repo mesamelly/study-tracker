@@ -32,12 +32,12 @@ This is a local application in the requested study-tracker Git repository. Impor
 
 ## Verification record
 
-- Backend tests: 24 passing, covering the estimator, skill gates, partial credit, hints, repeats, idempotency, solution exposure, ownership constraints, exact citations, incremental import, conversation process restart, misconception transitions, reviews, exports, grading corrections, and relevant passages late in long transcripts.
+- Backend tests: 27 passing, covering the estimator, skill gates, partial credit, hints, repeats, idempotency, solution exposure, ownership constraints, exact citations, incremental import, conversation process restart, misconception transitions, reviews, exports, grading corrections, and relevant passages late in long transcripts.
 - TypeScript: passing.
 - Production webpack build: passing.
 - Real local Codex connection and controlled retrieval tools: verified using the existing CLI ChatGPT login with restricted course configuration. Real source-grounded lesson generation, question generation, independent validation, and one saved unanswered assessment session are verified.
 - Desktop and mobile Chrome screenshots: inspected in light and dark appearances. The real Kaiming initialization lesson, equations, and original slide figure rendered with locally loaded DM Sans and no page errors.
-- Comprehensive browser/accessibility regression suite: 11 passing workflows, including real Codex tutoring, cancellation, course isolation, assessment draft recovery, source import, and full server restart. The tested desktop light/dark screens had zero page errors and zero axe WCAG A/AA violations; mobile at 390px had no page overflow. Reports and screenshots are in `artifacts/`. No claim of full WCAG conformance is made.
+- Comprehensive browser/accessibility regression suite: 12 passing workflows, including real Codex tutoring, cancellation, course isolation, assessment draft recovery, source import, full server restart, and live rubric grading of a valid alternative solution. The tested desktop light/dark screens had zero page errors and zero axe WCAG A/AA violations; mobile at 390px had no page overflow. Reports and screenshots are in `artifacts/`; the live-provider run is retained as `browser-live-report.json`. No claim of full WCAG conformance is made.
 
 ## Provider references
 
@@ -48,3 +48,5 @@ The official [Codex SDK README](https://github.com/openai/codex/blob/main/sdk/ty
 The local 6.7960 workspace contains 46 imported original files and 1,516 source page/text records, including lecture slides, dated transcripts, final-review material, a practice exam, and a separately hidden solution document. Lecture 8 has 34 validated concepts, 45 typed relationships, one saved Kaiming initialization lesson, and one validated unanswered practice question. There are no assessment attempts or fabricated mastery records. Other lecture inventories and lessons can be generated on demand. Transcript associations still need confirmation; the exact exam date and coverage remain unconfirmed. This personal workspace is ignored by Git.
 
 The default Codex provider also exposes controlled conversational assessment, evaluation, lesson-generation, and explanation-saving tools. These validate course ownership and structured outputs. Conversational answer evaluation requires the original answer to appear verbatim in that conversation's user messages. The alternate model API provider supports the dedicated lesson/practice interfaces but does not yet expose the Codex MCP tool loop in normal chat.
+
+Next.js automatic agent-rule and upgrade-rule edits are disabled so AGENTS.md remains the original user-supplied tutor policy. Folder imports use relative-path association keys, allowing multiple lectures to contain files named slides.pdf or transcript.txt without mixing them.

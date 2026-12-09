@@ -17,6 +17,7 @@ import {
 } from "./shared";
 import { skills, skillLabels } from "@/lib/types";
 import { defaultConfig } from "@/lib/mastery/estimator";
+import { proposedLecture } from "@/lib/import-structure";
 const edgeTypes = [
   "Prerequisite of",
   "Special case of",
@@ -28,20 +29,8 @@ const edgeTypes = [
   "Contrasts with",
   "Mathematically related to",
 ];
-function proposal(name: string) {
-  const match = name
-    .replace(/\.[^.]+$/, "")
-    .match(/^(?:lec(?:ture)?[\s_-]*)?(\d{1,2})[_\s-]+(.+)/i);
-  return match
-    ? `Lecture ${Number(match[1])}: ${match[2]
-        .replace(/[_-]/g, " ")
-        .replace(/\b20\d\d\b|\(\d+\)/g, "")
-        .trim()}`
-    : /caption|transcript/i.test(name)
-      ? "Unassigned transcripts"
-      : /exam|review|midterm|final/i.test(name)
-        ? "Examination and review materials"
-        : name.replace(/\.[^.]+$/, "").replace(/[_-]/g, " ");
+function fileKey(file: File) {
+  return file.webkitRelativePath || file.name;
 }
 export default function AppModal({
   kind,
@@ -173,12 +162,11 @@ export default function AppModal({
       go({ view: "concept", concept: created.id, lecture: values.lectureId });
     }
     if (kind === "edge") {
-      await api("saveEdge", { courseId: location.course, ...values });
-      if (entity)
-        await api("deleteEdge", {
-          courseId: location.course,
-          edgeId: entity.id,
-        });
+      await api("saveEdge", {
+        courseId: location.course,
+        edgeId: entity?.id,
+        ...values,
+      });
     }
     if (kind === "mastery")
       await api("preference", {
@@ -206,16 +194,7 @@ export default function AppModal({
     setFiles(accepted);
     setAssociations(
       Object.fromEntries(
-        accepted.map((f) => [
-          f.name,
-          {
-            title: proposal(f.name),
-            position:
-              Number(
-                f.name.match(/^(?:lec(?:ture)?[_ -]*)?(\d{1,2})[_ -]/i)?.[1],
-              ) || 500,
-          },
-        ]),
+        accepted.map((f) => [fileKey(f), proposedLecture(fileKey(f))]),
       ),
     );
   }
@@ -228,6 +207,7 @@ export default function AppModal({
       const form = new FormData();
       form.set("courseId", location.course!);
       form.append("files", f);
+      form.set("fileKeys", JSON.stringify([fileKey(f)]));
       form.set("associations", JSON.stringify(associations));
       const response = await fetch("/api/action", {
         method: "POST",
@@ -383,12 +363,12 @@ export default function AppModal({
                       Lecture folder
                       <input
                         aria-label={`Lecture for ${f.name}`}
-                        value={associations[f.name]?.title || ""}
+                        value={associations[fileKey(f)]?.title || ""}
                         onChange={(e) =>
                           setAssociations({
                             ...associations,
-                            [f.name]: {
-                              ...associations[f.name],
+                            [fileKey(f)]: {
+                              ...associations[fileKey(f)],
                               title: e.target.value,
                             },
                           })

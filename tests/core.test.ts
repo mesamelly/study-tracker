@@ -114,9 +114,14 @@ test("reading changes introduction state without increasing mastery", () => {
   assert.equal(getConcept(a, ca).mastery.estimate, null);
 });
 test("weighted partial credit matches the stated estimator", () => {
+  const date = new Date("2026-12-08T00:00:00Z");
   const m = estimateMastery(
-    [ev({ correctness: 0.5, weight: 2 })],
+    [ev({ correctness: 0.5, weight: 2, created_at: date.toISOString() })],
     ["application"],
+    false,
+    0,
+    undefined,
+    date,
   );
   assert.equal(m.estimate, 50);
   assert.equal(m.skills[0].strength, 2);
@@ -440,6 +445,112 @@ test("long transcript retrieval includes relevant later passages rather than onl
   );
   const context = sourceContext(a, "Spectral descent");
   assert.ok(context.some((p) => p.text.includes("operator norm")));
+});
+test("solution exposure carries across sessions and cannot become independent evidence", async () => {
+  const qid = saveQuestion(a, question());
+  const first = createAssessment(a, [qid]);
+  await submitAnswer(a, first, qid, "[2]");
+  const second = createAssessment(a, [qid]);
+  await submitAnswer(a, second, qid, "[0,1]");
+  const evidence = one(
+    "SELECT e.* FROM assessment_evidence e JOIN attempts a ON a.id=e.attempt_id WHERE a.session_id=?",
+    second,
+  )!;
+  assert.equal(evidence.weight, 0);
+  assert.equal(evidence.independent, 0);
+  assert.equal(
+    one("SELECT answer FROM attempts WHERE session_id=?", first)!.answer,
+    "[2]",
+  );
+});
+test("folder imports keep repeated filenames associated with their own lecture", async () => {
+  const { importPath } = await import("../lib/ingest");
+  const folder = path.join(temp, "folder-fixture");
+  for (const n of [3, 4]) {
+    fs.mkdirSync(path.join(folder, `Lecture ${n}`), { recursive: true });
+    fs.writeFileSync(
+      path.join(folder, `Lecture ${n}`, "slides.md"),
+      `# Unique source for lecture ${n}`,
+    );
+    fs.writeFileSync(
+      path.join(folder, `Lecture ${n}`, "transcript.txt"),
+      `Unique transcript for lecture ${n}`,
+    );
+  }
+  await importPath(b, folder);
+  for (const n of [3, 4]) {
+    const lecture = one(
+      "SELECT id FROM lectures WHERE course_id=? AND title=?",
+      b,
+      `Lecture ${n}`,
+    )!;
+    assert.ok(lecture);
+    const sources = all(
+      "SELECT name FROM sources WHERE lecture_id=?",
+      lecture.id,
+    );
+    assert.equal(sources.length, 2);
+    assert.deepEqual(sources.map((s) => s.name).sort(), [
+      "slides.md",
+      "transcript.txt",
+    ]);
+  }
+});
+test("accepted concept inventories can connect prerequisites across lectures in one course", async () => {
+  const { acceptInventory } = await import("../lib/tutor/generation");
+  const lecture = id();
+  run(
+    "INSERT INTO lectures VALUES(?,?,?,?)",
+    lecture,
+    a,
+    "Lecture 2: Composition",
+    2,
+  );
+  const source = await ingestBuffer(
+    a,
+    "composition.md",
+    Buffer.from(
+      "Composed gradients apply the chain rule through each local transformation.",
+    ),
+    lecture,
+  );
+  const page = one("SELECT id FROM source_pages WHERE source_id=?", source.id)!;
+  acceptInventory(a, lecture, {
+    concepts: [
+      {
+        title: "Gradient composition",
+        description:
+          "Apply local derivatives through successive transformations.",
+        alternativeNames: [],
+        objectives: ["Compose local derivatives"],
+        skills: ["application"],
+        pageIds: [page.id],
+      },
+    ],
+    relationships: [
+      {
+        fromTitle: "Chain rule",
+        toTitle: "Gradient composition",
+        type: "Prerequisite of",
+        explanation:
+          "The chain rule supplies the local derivative composition.",
+        supplementary: false,
+      },
+    ],
+  });
+  const target = one(
+    "SELECT id FROM concepts WHERE course_id=? AND title=?",
+    a,
+    "Gradient composition",
+  )!;
+  assert.ok(
+    one(
+      "SELECT id FROM concept_edges WHERE course_id=? AND from_id=? AND to_id=?",
+      a,
+      ca,
+      target.id,
+    ),
+  );
 });
 test.after(() => {
   sqlite.close();

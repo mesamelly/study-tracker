@@ -323,6 +323,20 @@ try {
     );
     checks.push("Live rubric grading accepts a valid alternative method");
   }
+  const related = await action("createConcept", {
+    courseId,
+    lectureId,
+    title: "Composition",
+    skills: ["application"],
+  });
+  await action("saveEdge", {
+    courseId,
+    fromId: related.id,
+    toId: concept.id,
+    type: "Prerequisite of",
+    explanation:
+      "Composition connects the intermediate functions used by the chain rule.",
+  });
   await page.goto(`${url}/?view=graph&course=${courseId}`);
   await page
     .getByRole("heading", { name: "Knowledge graph", exact: true })
@@ -334,7 +348,27 @@ try {
     .getByRole("button", { name: /Chain rule/ })
     .last()
     .waitFor();
-  checks.push("Interactive graph and accessible list navigation");
+  await page
+    .getByRole("button", { name: /Composition: Prerequisite of: Chain rule/ })
+    .click();
+  await page
+    .getByRole("button", { name: "Correct relationship", exact: true })
+    .click();
+  await page
+    .getByLabel("Explanation and source grounding", { exact: true })
+    .fill(
+      "Composition identifies the intermediate variable before applying local derivatives.",
+    );
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await page
+    .getByText(
+      "Composition identifies the intermediate variable before applying local derivatives.",
+      { exact: true },
+    )
+    .waitFor();
+  checks.push(
+    "Interactive graph, relationship correction, and accessible list navigation",
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(
     `${url}/?view=concept&course=${courseId}&lecture=${lectureId}&concept=${concept.id}`,

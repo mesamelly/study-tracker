@@ -260,6 +260,13 @@ export function publicSession(courseId: string, sessionId: string) {
       );
       const feedback =
         !!attempt && (s.mode === "learning" || s.status === "completed");
+      if (feedback)
+        run(
+          "INSERT INTO question_exposure(course_id,question_id,session_id,solution_viewed) VALUES(?,?,?,1) ON CONFLICT(question_id,session_id) DO UPDATE SET solution_viewed=1",
+          courseId,
+          qid,
+          sessionId,
+        );
       const revealed = !!exposure?.solution_viewed;
       return {
         id: q.id,
@@ -287,7 +294,7 @@ export function publicSession(courseId: string, sessionId: string) {
         solution: feedback || revealed ? q.solution : null,
         citations: feedback || revealed ? JSON.parse(q.citations) : [],
         confidence: attempt?.confidence,
-        solutionViewed: revealed,
+        solutionViewed: attempt ? !!attempt.solution_viewed : revealed,
       };
     }),
   };
@@ -314,8 +321,7 @@ export function expose(
   );
   if (kind === "hint")
     run(
-      "UPDATE question_exposure SET hints=min(hints+1,?) WHERE question_id=? AND session_id=?",
-      JSON.parse(q.hints).length,
+      "UPDATE question_exposure SET hints=hints+1 WHERE question_id=? AND session_id=?",
       questionId,
       sessionId,
     );
@@ -489,11 +495,23 @@ export async function submitAnswer(
       )
     )
       return;
-    const exposure = one(
-      "SELECT * FROM question_exposure WHERE session_id=? AND question_id=?",
-      sessionId,
-      questionId,
-    );
+    const exposure = {
+      hints: 0,
+      solution_viewed: 0,
+      ...one(
+        "SELECT * FROM question_exposure WHERE session_id=? AND question_id=?",
+        sessionId,
+        questionId,
+      ),
+    };
+    if (
+      one(
+        "SELECT question_id FROM question_exposure WHERE course_id=? AND question_id=? AND solution_viewed=1 LIMIT 1",
+        courseId,
+        questionId,
+      )
+    )
+      exposure.solution_viewed = 1;
     const aid = id(),
       at = now();
     const repeated = !!one(

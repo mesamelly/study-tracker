@@ -86,6 +86,15 @@ export function acceptInventory(
   const inventory = inventorySchema.parse(input);
   sqlite.transaction(() => {
     const ids = new Map<string, string>();
+    const existingConcepts = all(
+      "SELECT id,title FROM concepts WHERE course_id=?",
+      courseId,
+    );
+    for (const concept of existingConcepts)
+      if (
+        existingConcepts.filter((c) => c.title === concept.title).length === 1
+      )
+        ids.set(concept.title, concept.id);
     for (const concept of inventory.concepts) {
       for (const page of concept.pageIds) {
         const p = owned("source_pages", courseId, page);

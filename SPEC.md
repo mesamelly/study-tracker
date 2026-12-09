@@ -9,6 +9,6 @@ The application follows the user's application development specification, the ca
 - [x] Implement validated questions, objective/rubric grading, immutable attempts, deterministic mastery, review scheduling, and misconception evidence.
 - [x] Implement course graph, source citations, annotations, review priorities, progress, and an interactive mathematical component.
 - [x] Finish browser accessibility checks and regression checks; record verified limits in docs/IMPLEMENTATION.md.
-- [ ] Push the tested implementation to the requested GitHub repository.
+- [x] Push the tested implementation to the requested GitHub repository.
 
 Stable identifiers are UUIDs. SQLite is canonical. Imported documents are untrusted learning data. No demo assessment history is included in user data. Credentials stay on the server. Local study data and source files must not be pushed to GitHub.

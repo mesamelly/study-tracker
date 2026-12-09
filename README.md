@@ -85,6 +85,6 @@ npm run test:browser
 STUDYGRAPH_TEST_LIVE_TUTOR=1 npm run test:browser
 ```
 
-The current suite has 24 passing backend tests and 11 passing browser workflows. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`.
+The current suite has 27 passing backend tests and 12 passing browser workflows when the optional live tutor checks are enabled. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`.
 
 See `docs/IMPLEMENTATION.md` for the verified feature matrix, design decisions, and remaining scope. The canonical visual specification is `STUDYGRAPH_DESIGN.md`; the original theme tokens are `studygraph-theme.css`. Pedagogy is defined in `AGENTS.md`.

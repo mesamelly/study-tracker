@@ -1,3 +1,4 @@
+import { proposedLecture } from "./import-structure";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
@@ -16,25 +17,7 @@ import {
 } from "./db";
 import { skills } from "./types";
 const execute = promisify(execFile);
-export function proposedLecture(name: string) {
-  const base = path.basename(name).replace(/\.[^.]+$/, "");
-  const match = base.match(/^(?:lec(?:ture)?[\s_-]*)?(\d{1,2})[_\s-]+(.+)/i);
-  if (match)
-    return {
-      title: `Lecture ${Number(match[1])}: ${match[2]
-        .replace(/[_-]/g, " ")
-        .replace(/\b20\d\d\b|\(\d+\)/g, "")
-        .trim()}`,
-      position: Number(match[1]),
-    };
-  if (/caption|transcript/i.test(name))
-    return { title: "Unassigned transcripts", position: 990 };
-  if (/review|exam|final|midterm/i.test(name))
-    return { title: "Examination and review materials", position: 900 };
-  if (/\bhw\d|problem|assignment/i.test(name))
-    return { title: "Problem sets", position: 800 };
-  return { title: base.replace(/[_-]/g, " "), position: 500 };
-}
+export { proposedLecture } from "./import-structure";
 export function ensureLecture(courseId: string, title: string, position = 500) {
   const existing = one(
     "SELECT id FROM lectures WHERE course_id=? AND title=?",
@@ -184,10 +167,17 @@ export async function ingestBuffer(
     throw error;
   }
 }
-export async function importPath(courseId: string, input: string) {
+export async function importPath(
+  courseId: string,
+  input: string,
+  lectureHint?: string,
+) {
   const stat = await fs.stat(input);
   if (stat.isDirectory()) {
     const result: unknown[] = [];
+    const candidate = proposedLecture(path.basename(input));
+    const folderLecture =
+      candidate.position < 100 ? candidate.title : lectureHint;
     for (const entry of (await fs.readdir(input, { withFileTypes: true })).sort(
       (a, b) => a.name.localeCompare(b.name),
     )) {
@@ -197,6 +187,7 @@ export async function importPath(courseId: string, input: string) {
           ...((await importPath(
             courseId,
             path.join(input, entry.name),
+            folderLecture,
           )) as unknown[]),
         );
       else if (/\.(pdf|txt|md|srt|vtt)$/i.test(entry.name))
@@ -204,7 +195,7 @@ export async function importPath(courseId: string, input: string) {
           result.push(
             await ingestBuffer(
               courseId,
-              entry.name,
+              (folderLecture ? folderLecture + "/" : "") + entry.name,
               await fs.readFile(path.join(input, entry.name)),
             ),
           );
@@ -217,7 +208,7 @@ export async function importPath(courseId: string, input: string) {
   return [
     await ingestBuffer(
       courseId,
-      path.basename(input),
+      (lectureHint ? lectureHint + "/" : "") + path.basename(input),
       await fs.readFile(input),
     ),
   ];

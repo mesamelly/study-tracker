@@ -37,11 +37,15 @@ export async function POST(request: Request) {
       const form = await request.formData();
       const courseId = uuid.parse(form.get("courseId"));
       const files = form.getAll("files") as File[];
+      const fileKeys = z
+        .array(z.string().max(1000))
+        .parse(JSON.parse(String(form.get("fileKeys") || "[]")));
       const associations = JSON.parse(String(form.get("associations") || "{}"));
       const results = [];
-      for (const f of files) {
+      for (const [index, f] of files.entries()) {
         if (!(f instanceof File)) continue;
-        const assoc = associations[f.name];
+        const fileKey = fileKeys[index] || f.name;
+        const assoc = associations[fileKey];
         let lectureId = assoc?.lectureId;
         if (assoc?.title) {
           const { ensureLecture } = await import("@/lib/ingest");
@@ -56,7 +60,7 @@ export async function POST(request: Request) {
             name: f.name,
             ...(await ingestBuffer(
               courseId,
-              f.name,
+              fileKey,
               Buffer.from(await f.arrayBuffer()),
               lectureId,
             )),
@@ -393,16 +397,39 @@ export async function POST(request: Request) {
         const c = course();
         owned("concepts", c, uuid.parse(p.fromId));
         owned("concepts", c, uuid.parse(p.toId));
-        run(
-          "INSERT INTO concept_edges VALUES(?,?,?,?,?,?,?)",
-          id(),
-          c,
-          p.fromId,
-          p.toId,
-          z.enum(edgeTypes).parse(p.type),
-          z.string().min(5).max(5000).parse(p.explanation),
-          Number(!!p.supplementary),
-        );
+        const relationType = z.enum(edgeTypes).parse(p.type);
+        const explanation = z.string().min(5).max(5000).parse(p.explanation);
+        if (p.edgeId) {
+          const edgeId = uuid.parse(p.edgeId);
+          if (
+            !one(
+              "SELECT id FROM concept_edges WHERE id=? AND course_id=?",
+              edgeId,
+              c,
+            )
+          )
+            throw new Error("Relationship not found in this course");
+          run(
+            "UPDATE concept_edges SET from_id=?,to_id=?,type=?,explanation=?,supplementary=? WHERE id=? AND course_id=?",
+            p.fromId,
+            p.toId,
+            relationType,
+            explanation,
+            Number(!!p.supplementary),
+            edgeId,
+            c,
+          );
+        } else
+          run(
+            "INSERT INTO concept_edges VALUES(?,?,?,?,?,?,?)",
+            id(),
+            c,
+            p.fromId,
+            p.toId,
+            relationType,
+            explanation,
+            Number(!!p.supplementary),
+          );
         data = true;
         break;
       }

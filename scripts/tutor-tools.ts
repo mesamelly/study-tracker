@@ -10,6 +10,7 @@ import {
   generateQuestions,
   publicSession,
   submitAnswer,
+  expose,
 } from "../lib/assessment/engine";
 import { generateLesson } from "../lib/tutor/generation";
 import { id, now, run } from "../lib/db";
@@ -183,7 +184,11 @@ server.registerTool(
     },
   },
   async ({ sessionId, questionId, answer }, extra) => {
-    owned("assessment_sessions", courseId, sessionId);
+    const session = owned("assessment_sessions", courseId, sessionId);
+    if (session.mode === "exam" && session.status !== "completed")
+      throw new Error(
+        "Complete the examination before requesting answer evaluation.",
+      );
     owned("questions", courseId, questionId);
     const conversationId = process.env.STUDYGRAPH_CONVERSATION_ID;
     if (!conversationId)
@@ -210,6 +215,25 @@ server.registerTool(
       ),
     );
   },
+);
+server.registerTool(
+  "assessment_help",
+  {
+    description:
+      "Before giving any hint or revealing a reference solution for an assessed question, call this tool. It records assistance before disclosure. Use only when the learner asks for help; examination restrictions are enforced.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      sessionId: z.string().uuid(),
+      questionId: z.string().uuid(),
+      kind: z.enum(["hint", "solution"]),
+    },
+  },
+  ({ sessionId, questionId, kind }) =>
+    result(expose(courseId, sessionId, questionId, kind)),
 );
 server.registerTool(
   "generate_concept_lesson",
