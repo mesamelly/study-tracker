@@ -126,3 +126,55 @@ test("unfinished lesson drafts do not activate source links or fetch figures bef
   assert.ok(!html.includes("<a "));
   assert.ok(!html.includes("<img"));
 });
+
+test("numbered practice preserves indented display math and all following questions", () => {
+  const source = String.raw`1. **Calculate.** Change the output parameters to
+   $$
+   W_2=\begin{bmatrix}2&1\end{bmatrix},
+   \qquad b_2=-\frac12.
+   $$
+   Derive the score on each side of $x_1=x_2$.
+
+2. **Derive.** Explain the mask $D$ and the $2^m$ bound.
+
+3. **Explain.** Cross an activation boundary without changing class.
+
+4. **Justify.** Can the score equal $x_1x_2$ on $[-1,1]^2$?`;
+  assert.equal(normalizeMath(source), source);
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.ok(!html.includes("katex-error"));
+  assert.equal((html.match(/<ol>/g) || []).length, 1);
+  assert.equal((html.match(/<li>/g) || []).length, 4);
+  assert.equal((html.match(/class="katex-display"/g) || []).length, 1);
+  const firstItem = html.split("<li>")[1].split("</li>")[0];
+  assert.ok(firstItem.includes('class="katex-display"'));
+  assert.ok(firstItem.includes("Derive the score on each side"));
+});
+
+test("single-line and bracket-delimited display equations stay inside nested lists", () => {
+  const source = String.raw`1. Compute the update.
+   $$w_{new}=w-\eta g$$
+   Then evaluate $w_{new}$.
+
+   1. Compute the hidden state.
+      \[
+      h=\begin{bmatrix}1\\0\end{bmatrix}
+      \]
+      Continue with $h$.
+
+2. Check the norm.
+   \[\|h\|_2=1\]
+   Explain the result.`;
+  const normalized = normalizeMath(source);
+  assert.equal(normalizeMath(normalized), normalized);
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.ok(!html.includes("katex-error"));
+  assert.equal((html.match(/<ol>/g) || []).length, 2);
+  assert.equal((html.match(/<li>/g) || []).length, 3);
+  assert.equal((html.match(/class="katex-display"/g) || []).length, 3);
+  assert.ok(html.includes("Explain the result."));
+});

@@ -22,6 +22,17 @@ export function normalizeMath(markdown: string, pipeToken?: string) {
   let output = "";
   const protectPipes = (math: string) =>
     pipeToken ? math.replaceAll("|", pipeToken) : math;
+  // Continuation indentation belongs to Markdown's list container. Removing it
+  // closes the list's math block and can swallow the following prose as TeX.
+  const displayBlock = (math: string, indentation: string) =>
+    math.includes("\n")
+      ? "$$" + protectPipes(math) + "$$"
+      : "$$\n" +
+        indentation +
+        protectPipes(math.trim()) +
+        "\n" +
+        indentation +
+        "$$";
   let at = 0;
   while (at < markdown.length) {
     const character = markdown[at];
@@ -76,7 +87,10 @@ export function normalizeMath(markdown: string, pipeToken?: string) {
           /^[ \t]*$/.test(markdown.slice(lineStart, at)) &&
           /^[ \t\r]*$/.test(markdown.slice(stop + marker.length, end));
         output += standalone
-          ? "$$\n" + protectPipes(markdown.slice(at + 2, stop).trim()) + "\n$$"
+          ? displayBlock(
+              markdown.slice(at + 2, stop),
+              markdown.slice(lineStart, at),
+            )
           : marker +
             protectPipes(markdown.slice(at + marker.length, stop)) +
             marker;
@@ -92,11 +106,19 @@ export function normalizeMath(markdown: string, pipeToken?: string) {
       const display = markdown[at + 1] === "[";
       const stop = closing(markdown, display ? "\\]" : "\\)", at + 2);
       if (stop >= 0) {
-        const math = markdown.slice(at + 2, stop).trim();
-        if (math) {
+        const math = markdown.slice(at + 2, stop);
+        if (math.trim()) {
+          const lineStart = markdown.lastIndexOf("\n", at - 1) + 1;
+          const nextLine = markdown.indexOf("\n", stop + 2);
+          const end = nextLine < 0 ? markdown.length : nextLine;
+          const standalone =
+            /^[ \t]*$/.test(markdown.slice(lineStart, at)) &&
+            /^[ \t\r]*$/.test(markdown.slice(stop + 2, end));
           output += display
-            ? "\n\n$$\n" + protectPipes(math) + "\n$$\n\n"
-            : "$" + protectPipes(math) + "$";
+            ? standalone
+              ? displayBlock(math, markdown.slice(lineStart, at))
+              : "\n\n$$\n" + protectPipes(math.trim()) + "\n$$\n\n"
+            : "$" + protectPipes(math.trim()) + "$";
           at = stop + 2;
           continue;
         }
