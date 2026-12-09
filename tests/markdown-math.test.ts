@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { normalizeMath } from "../lib/markdown-math";
+import { Markdown } from "../components/shared";
+
+test("model-style delimiters render inline equations, aligned derivations and matrices", () => {
+  const source = String.raw`The input is \(x^{(i)}\), and $W$ has shape \(m\times n\).
+
+\[
+\begin{aligned}
+z &= Wx+b \\
+\frac{\partial L}{\partial W} &= g_z x^T
+\end{aligned}
+\]
+
+\[A=\begin{bmatrix}1&2\\3&4\end{bmatrix}\]`;
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.equal((html.match(/class="katex"/g) || []).length, 5);
+  assert.equal((html.match(/class="katex-display"/g) || []).length, 2);
+  assert.ok(!html.includes("katex-error"));
+  assert.ok(html.includes("<math"));
+  assert.ok(!html.includes("\\("));
+});
+
+test("normalization preserves code, existing dollar math, and unfinished streamed formulas", () => {
+  const tick = String.fromCharCode(96);
+  const source = String.raw`Use \(x^2\).
+
+Inline code: ${tick}\(literal\)${tick}.
+
+${tick.repeat(3)}python
+value = r"\(not_math\)"
+${tick.repeat(3)}
+
+~~~text
+\[also literal\]
+~~~
+
+Existing: $\text{keep \(literal\)}$.
+An unfinished equation: \(x+`;
+  const cleaned = normalizeMath(source);
+  assert.ok(cleaned.startsWith("Use $x^2$."));
+  assert.ok(cleaned.includes(tick + String.raw`\(literal\)` + tick));
+  assert.ok(cleaned.includes(String.raw`value = r"\(not_math\)"`));
+  assert.ok(cleaned.includes(String.raw`\[also literal\]`));
+  assert.ok(cleaned.includes(String.raw`$\text{keep \(literal\)}$`));
+  assert.ok(cleaned.endsWith(String.raw`\(x+`));
+  assert.equal(normalizeMath(cleaned), cleaned);
+});
+
+test("concept summaries render math safely without adding paragraph elements", () => {
+  const html = renderToStaticMarkup(
+    createElement(Markdown, {
+      children: String.raw`Minimize \(\frac{1}{N}\sum_i L_i\). <script>alert('no')</script>`,
+      inline: true,
+    }),
+  );
+  assert.ok(html.includes('class="katex"'));
+  assert.ok(!html.includes("<p>"));
+  assert.ok(!html.includes("<script"));
+  assert.ok(!html.includes("katex-error"));
+});
+
+test("standalone double-dollar equations use display layout while inline uses stay inline", () => {
+  const source = String.raw`Coefficient $$C_L$$ appears in the text.
+
+$$\operatorname{Var}(y)=n s^2 q/2.$$
+
+$$
+g_x = W^T g_y
+$$`;
+  const normalized = normalizeMath(source);
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.equal((html.match(/class="katex"/g) || []).length, 3);
+  assert.equal((html.match(/class="katex-display"/g) || []).length, 2);
+  assert.equal(normalizeMath(normalized), normalized);
+  assert.ok(!html.includes("katex-error"));
+});

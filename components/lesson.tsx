@@ -202,8 +202,10 @@ export default function Lesson() {
             {!c.lesson ? (
               <Empty title="Build your concept lesson">
                 <span>
-                  {c.description ||
-                    "Generate a source-grounded explanation, derivations, and worked examples."}
+                  <Markdown inline>
+                    {c.description ||
+                      "Generate a source-grounded explanation, derivations, and worked examples."}
+                  </Markdown>
                 </span>
                 <br />
                 Your original materials stay available in Sources.
@@ -295,7 +297,9 @@ export default function Lesson() {
                       >
                         <span>{related?.title}</span>
                         <small>{edge.type}</small>
-                        <p>{edge.explanation}</p>
+                        <p>
+                          <Markdown inline>{edge.explanation}</Markdown>
+                        </p>
                       </button>
                     );
                   })}

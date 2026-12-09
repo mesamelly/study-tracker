@@ -961,6 +961,10 @@ button.primary:hover:not(:disabled) {
 .prose p {
   margin: 14px 0;
 }
+.prose-inline {
+  font-size: inherit;
+  line-height: inherit;
+}
 .prose h1 {
   font-size: 1.7rem;
 }

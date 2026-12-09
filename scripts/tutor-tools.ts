@@ -4,6 +4,7 @@ import { z } from "zod";
 import fs from "node:fs";
 import { all, owned, safeFile } from "../lib/db";
 import { searchSources } from "../lib/retrieval";
+import { learningText } from "../lib/retrieval/source-text";
 import { getConcept } from "../lib/store";
 import {
   createAssessment,
@@ -71,13 +72,14 @@ server.registerTool(
     const source = owned("sources", courseId, page.source_id);
     if (source.kind === "solution")
       throw new Error("Solutions require an explicit reveal in practice.");
+    const readable = learningText(page.text);
     const text = result({
       pageId,
       page: page.page,
-      text: page.text.slice(startOffset, startOffset + maxCharacters),
-      totalCharacters: page.text.length,
+      text: readable.slice(startOffset, startOffset + maxCharacters),
+      totalCharacters: readable.length,
       nextOffset:
-        startOffset + maxCharacters < page.text.length
+        startOffset + maxCharacters < readable.length
           ? startOffset + maxCharacters
           : null,
       citation: `/?course=${courseId}&view=sources&source=${source.id}&page=${page.page}`,

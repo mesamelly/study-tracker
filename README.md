@@ -54,11 +54,16 @@ The CLI does not automatically load `.env.local`; use exported environment varia
 
 Originals are copied without modification. PDFs are extracted page by page with PyMuPDF, rendered as original page PNGs, and indexed with SQLite FTS5. Stable page IDs and exact page numbers drive citations. Duplicate content hashes within a course are skipped; new files do not replace lessons, notes, assessment evidence, or conversations. Retrying a failed import updates existing page records by stable page number.
 
+Concept extraction is a separate AI step. Its dialog streams the current stage, elapsed time, and completed source batches, and offers cancellation. Hidden LaTeXiT equation-editor payloads are removed from AI input; original files, page text, and page images remain intact. Large lectures and transcripts are divided into bounded batches without truncating their endings. Validated proposals and completed batches are cached locally by source-content fingerprint, so reopening a proposal is fast and retries reuse completed work. Use **Generate again instead of using a saved extraction** to request a fresh proposal. Review and save the proposed concepts before they enter the course inventory. AI generation still depends on provider response time and may take minutes for a substantial lecture.
+
+Math rendering accepts `$...$` and `\(...\)` for inline equations, plus `$$...$$` and `\[...\]` for display equations. Standalone double-dollar equations receive display layout even when written on a single line. The same renderer serves lessons, tutor replies, assessments, concept descriptions, and relationship explanations. Formatting happens during display; saved Markdown and code examples are preserved.
+
 ## Storage, backup, and export
 
 - `data/studygraph.db` is the canonical structured store. SQLite foreign keys, composite course ownership constraints, transactions, indexes, and versioned migrations protect associations.
 - `workspace/<course-id>/sources/` retains original documents and page images.
 - `workspace/<course-id>/lessons/` contains immutable Markdown revision exports. The active revision and history are canonical in SQLite.
+- `workspace/<course-id>/cache/concept-extraction/` retains validated extraction drafts and completed source batches. These are proposals until explicitly accepted.
 - `COURSE.md` is portable course metadata. `STUDY_PROGRESS.md` is generated from canonical assessment state, never a competing mastery database.
 - Course overview offers a complete JSON export and a Markdown progress export. JSON exports intentionally include question solutions and should be treated as private study records.
 - Back up `data/` and `workspace/` together while the app is stopped, or use SQLite's backup API for a live backup. Both directories, credentials, screenshots, and local imports are ignored by Git.
@@ -85,6 +90,6 @@ npm run test:browser
 STUDYGRAPH_TEST_LIVE_TUTOR=1 npm run test:browser
 ```
 
-The current suite has 27 passing backend tests and 12 passing browser workflows when the optional live tutor checks are enabled. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`.
+The current suite has 35 passing backend tests. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, saved concept extraction and streaming, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`. Optional live checks exercise the real Codex provider.
 
 See `docs/IMPLEMENTATION.md` for the verified feature matrix, design decisions, and remaining scope. The canonical visual specification is `STUDYGRAPH_DESIGN.md`; the original theme tokens are `studygraph-theme.css`. Pedagogy is defined in `AGENTS.md`.

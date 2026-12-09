@@ -31,6 +31,10 @@ const {
 } = await import("../lib/assessment/engine");
 const { ingestBuffer } = await import("../lib/ingest");
 const { searchSources, validateCitations } = await import("../lib/retrieval");
+const { learningText, inventoryBatches } =
+  await import("../lib/retrieval/source-text");
+const { mergeInventories, extractConcepts } =
+  await import("../lib/tutor/generation");
 const a = createCourse({ title: "Test course A" }),
   b = createCourse({ title: "Test course B" });
 const la = id(),
@@ -102,6 +106,170 @@ function ev(overrides: Partial<Evidence> = {}): Evidence {
     ...overrides,
   };
 }
+test("equation-editor payloads are excluded without losing mathematical text", () => {
+  const original =
+    'Chain rule: df/dx = W^T g.\n<latexit sha1_base64="abc">ENCODED\nPAYLOAD</latexit>\nAssume x is a column vector.\n<LaTeXiT>OTHER</LaTeXiT>\nBoundary case: x = 0.';
+  const cleaned = learningText(original);
+  assert.ok(cleaned.includes("df/dx = W^T g"));
+  assert.ok(cleaned.includes("Assume x is a column vector"));
+  assert.ok(cleaned.includes("Boundary case: x = 0"));
+  assert.ok(!cleaned.includes("ENCODED"));
+  assert.ok(!cleaned.includes("OTHER"));
+  assert.ok(original.includes("ENCODED"));
+});
+test("bounded source batches retain the full ending of long transcripts and all citations", () => {
+  const transcript =
+    "Opening explanation\n" +
+    "A later mathematical assumption.\n".repeat(10000) +
+    "FINAL CAVEAT: independence is required.";
+  const batches = inventoryBatches([
+    { pageId: page.id, page: 1, name: "transcript.txt", text: transcript },
+    {
+      pageId: "second-page",
+      page: 2,
+      name: "slides.pdf",
+      text: String.fromCharCode(0).repeat(100000),
+    },
+  ]);
+  assert.ok(batches.length > 1);
+  assert.ok(batches.every((batch) => JSON.stringify(batch).length <= 160000));
+  const fragments = batches
+    .flat()
+    .filter((fragment) => fragment.pageId === page.id);
+  assert.equal(fragments.map((fragment) => fragment.text).join(""), transcript);
+  assert.ok(fragments.every((fragment) => fragment.page === 1));
+  assert.ok(
+    batches.flat().some((fragment) => fragment.pageId === "second-page"),
+  );
+});
+test("batch merging preserves skill coverage, page evidence, and canonical relationship names", () => {
+  const first = {
+    title: "Backpropagation",
+    description: "Compute gradients by the chain rule.",
+    alternativeNames: ["Backprop"],
+    objectives: ["Explain the reverse pass"],
+    skills: ["recall" as const],
+    pageIds: [page.id],
+  };
+  const second = {
+    ...first,
+    title: "Backprop",
+    alternativeNames: ["Backpropagation"],
+    skills: ["application" as const],
+    pageIds: [id()],
+    objectives: ["Calculate an affine gradient"],
+  };
+  const next = {
+    ...first,
+    title: "Gradient descent",
+    alternativeNames: [],
+    pageIds: [id()],
+  };
+  const merged = mergeInventories([
+    { concepts: [first], relationships: [] },
+    {
+      concepts: [second, next],
+      relationships: [
+        {
+          fromTitle: "Backprop",
+          toTitle: "Gradient descent",
+          type: "Used by",
+          explanation:
+            "Gradient descent uses gradients computed by backpropagation.",
+          supplementary: false,
+        },
+      ],
+    },
+  ]);
+  assert.equal(merged.concepts.length, 2);
+  assert.deepEqual(merged.concepts[0].skills, ["recall", "application"]);
+  assert.equal(merged.concepts[0].pageIds.length, 2);
+  assert.equal(merged.concepts[0].objectives.length, 2);
+  assert.equal(merged.relationships[0].fromTitle, "Backpropagation");
+  assert.equal(first.pageIds.length, 1);
+});
+test("saved extractions reopen without AI generation, stay course scoped, and do not change mastery", async () => {
+  const { createHash } = await import("node:crypto");
+  const pages = all(
+    "SELECT p.*,s.name FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE p.course_id=? AND s.lecture_id=? AND s.kind<>? ORDER BY s.name,p.page",
+    a,
+    la,
+    "solution",
+  );
+  const packets = inventoryBatches(
+    pages.map((p) => ({
+      pageId: p.id,
+      page: p.page,
+      name: p.name,
+      text: p.text,
+    })),
+  );
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify({ version: 2, lecture: "Lecture 1", packets }))
+    .digest("hex");
+  const directory = path.join(
+    temp,
+    "workspace",
+    a,
+    "cache",
+    "concept-extraction",
+  );
+  fs.mkdirSync(directory, { recursive: true });
+  const draft = {
+    concepts: [
+      {
+        title: "Chain rule",
+        description: "Differentiate a composition using its local derivatives.",
+        alternativeNames: [],
+        objectives: ["Explain composition"],
+        skills: ["recall"],
+        pageIds: [page.id],
+      },
+    ],
+    relationships: [],
+  };
+  fs.writeFileSync(
+    path.join(directory, `${la}-${fingerprint}-complete.json`),
+    JSON.stringify(draft),
+  );
+  const progress: string[] = [];
+  const count = one(
+    "SELECT COUNT(*) AS n FROM concepts WHERE course_id=?",
+    a,
+  )!.n;
+  const result = await extractConcepts(a, la, undefined, {
+    onProgress: (event) => progress.push(event.message),
+  });
+  assert.deepEqual(result, draft);
+  assert.ok(
+    progress.some((message) => message.includes("Loaded saved extraction")),
+  );
+  assert.equal(
+    one("SELECT COUNT(*) AS n FROM concepts WHERE course_id=?", a)!.n,
+    count,
+  );
+  assert.equal(getConcept(a, ca).mastery.estimate, null);
+  await assert.rejects(extractConcepts(b, la), /not found in this course/);
+  // A valid saved batch resumes even when the final draft contains a bad citation.
+  fs.writeFileSync(
+    path.join(directory, `${la}-${fingerprint}-0.json`),
+    JSON.stringify(draft),
+  );
+  fs.writeFileSync(
+    path.join(directory, `${la}-${fingerprint}-complete.json`),
+    JSON.stringify({
+      ...draft,
+      concepts: [{ ...draft.concepts[0], pageIds: [id()] }],
+    }),
+  );
+  const resumed = await extractConcepts(a, la, undefined, {
+    onProgress: (event) => progress.push(event.message),
+  });
+  assert.deepEqual(resumed, draft);
+  assert.ok(
+    progress.some((message) => message.includes("Loaded saved source batch")),
+  );
+});
 test("unassessed concepts do not display the prior as observed mastery", () => {
   const m = estimateMastery([], ["recall", "application"]);
   assert.equal(m.estimate, null);

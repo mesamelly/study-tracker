@@ -47,6 +47,7 @@ import {
   SGContext,
   StatusLabel,
   TitleBlock,
+  Markdown,
   type Location,
   dateLabel,
 } from "./shared";
@@ -1060,7 +1061,11 @@ export default function StudyApp() {
                             >
                               <span>
                                 <strong>{c.title}</strong>
-                                <small>{c.description.split("\n")[0]}</small>
+                                <small>
+                                  <Markdown inline>
+                                    {c.description.split("\n")[0]}
+                                  </Markdown>
+                                </small>
                               </span>
                               <StatusLabel state={c.mastery.state} />
                             </button>

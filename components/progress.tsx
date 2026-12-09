@@ -5,6 +5,7 @@ import {
   Empty,
   Field,
   InlineInfoBlock,
+  Markdown,
   SectionHeaderBlock,
   StatusLabel,
   TitleBlock,
@@ -266,7 +267,9 @@ export default function Progress() {
         data.misconceptions.map((m) => (
           <article className="mistake" key={m.id}>
             <div className="title-row">
-              <h3>{m.description}</h3>
+              <h3>
+                <Markdown inline>{m.description}</Markdown>
+              </h3>
               <span>{m.status}</span>
             </div>
             <p>{data.concepts.find((c) => c.id === m.concept_id)?.title}</p>

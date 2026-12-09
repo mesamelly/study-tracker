@@ -133,13 +133,13 @@ try {
     courseId,
     lectureId,
     title: "Chain rule",
-    description: "Composition of local derivatives.",
+    description: String.raw`For \(y=f(g(x))\), compose the local derivatives.`,
     skills: ["recall", "application"],
   });
   await action("saveLesson", {
     courseId,
     conceptId: concept.id,
-    markdown: `## Intuition\nA change passes through each transformation.\n\n## Derivation\nFor $y=f(g(x))$, apply the local derivatives:\n\n$$\\frac{dy}{dx}=f'(g(x))g'(x).$$\n\n[Original source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`,
+    markdown: `## Intuition\nA change passes through each transformation. The input is \\(x\\), with local derivative \\(f'(g(x))\\).\n\n## Derivation\nFor $y=f(g(x))$, apply the local derivatives:\n\n$$\\frac{dy}{dx}=f'(g(x))g'(x).$$\n\n\\[A=\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\]\n\n[Original source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`,
   });
   const seedCode = `import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';const q=saveQuestion(${JSON.stringify(courseId)},{prompt:'If g(x)=3x and f(u)=2u, what is the derivative of f(g(x))?',conceptIds:[${JSON.stringify(concept.id)}],format:'numerical',difficulty:'medium',family:'browser-chain-rule-a',options:[],solution:'Multiply the local derivatives: 2 times 3 = 6.',rubric:[{id:'apply',description:'Multiply the local derivatives',points:4,conceptId:${JSON.stringify(concept.id)},skill:'application'}],hints:['Multiply the two local derivatives.'],citations:[${JSON.stringify(`[Source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`)}],numericAnswer:6,tolerance:0.001,unit:null,correctOptions:[]});console.log(JSON.stringify({questionId:q,sessionId:createAssessment(${JSON.stringify(courseId)},[q])}));`;
   const seed = spawnSync(
@@ -149,6 +149,72 @@ try {
   );
   assert.equal(seed.status, 0, seed.stderr);
   const { sessionId } = JSON.parse(seed.stdout);
+  // A saved provider result exercises the real streaming/cache path without AI cost.
+  const extractionSeedCode = `
+    import fs from 'node:fs';
+    import path from 'node:path';
+    import {createHash} from 'node:crypto';
+    import {all,workspace} from './lib/db/index.ts';
+    import {inventoryBatches} from './lib/retrieval/source-text.ts';
+    const courseId=${JSON.stringify(courseId)}, lectureId=${JSON.stringify(lectureId)};
+    const pages=all('SELECT p.*,s.name FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE p.course_id=? AND s.lecture_id=? AND s.kind<>? ORDER BY s.name,p.page',courseId,lectureId,'solution');
+    const packets=inventoryBatches(pages.map(p=>({pageId:p.id,page:p.page,name:p.name,text:p.text})));
+    const lecture=all('SELECT title FROM lectures WHERE id=?',lectureId)[0].title;
+    const fingerprint=createHash('sha256').update(JSON.stringify({version:2,lecture,packets})).digest('hex');
+    const directory=path.join(workspace,courseId,'cache','concept-extraction');
+    fs.mkdirSync(directory,{recursive:true});
+    fs.writeFileSync(path.join(directory,lectureId+'-'+fingerprint+'-complete.json'),JSON.stringify({concepts:[{title:'Chain rule',description:${JSON.stringify(String.raw`Differentiate \(f(g(x))\) using local derivatives.`)},alternativeNames:[],objectives:['Apply the chain rule'],skills:['recall','application'],pageIds:[pages[0].id]}],relationships:[]}));
+  `;
+  const extractionSeed = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", extractionSeedCode],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(extractionSeed.status, 0, extractionSeed.stderr);
+  await page.goto(
+    `${url}/?view=course&course=${courseId}&lecture=${lectureId}`,
+  );
+  await page
+    .getByRole("button", { name: "Extract concepts", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Extract concepts from sources", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Review proposed concepts", exact: true })
+    .waitFor();
+  assert.equal(await page.locator("dialog .katex").count(), 1);
+  assert.equal(await page.locator("dialog .katex-error").count(), 0);
+  await screenshot(page, "extraction-cached-light");
+  await audit(page, "extraction-cached-light");
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await page.getByLabel("Appearance", { exact: true }).selectOption("dark");
+  await page
+    .getByRole("button", { name: "Extract concepts", exact: true })
+    .click();
+  await screenshot(page, "extraction-dark");
+  await audit(page, "extraction-dark");
+  await page
+    .getByRole("button", { name: "Extract concepts from sources", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Review proposed concepts", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Save 1 concepts", exact: true })
+    .click();
+  const afterExtraction = await action("snapshot", { courseId });
+  assert.equal(afterExtraction.concepts.length, 1);
+  assert.equal(afterExtraction.concepts[0].mastery.estimate, null);
+  const blocked = await fetch(url + "/api/extract", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ courseId: b.id, lectureId }),
+  });
+  assert.equal(blocked.status, 400);
+  checks.push(
+    "Stream cached extraction, reopen its proposal, preserve mastery and reject cross-course access",
+  );
   await page.goto(`${url}/?view=home`);
   await page
     .getByRole("heading", { name: "My courses", exact: true })
@@ -166,6 +232,9 @@ try {
     .getByRole("heading", { name: "Chain rule", exact: true })
     .waitFor();
   assert.equal((await page.locator(".katex").count()) > 0, true);
+  assert.ok((await page.locator(".lesson-content .katex").count()) >= 5);
+  assert.equal(await page.locator(".lesson-content .katex-display").count(), 2);
+  assert.equal(await page.locator(".katex-error").count(), 0);
   assert.match(
     await page.locator(".status").first().innerText(),
     /Not assessed/,

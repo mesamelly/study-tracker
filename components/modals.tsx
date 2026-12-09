@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   UploadSimpleIcon,
   CheckIcon,
@@ -7,12 +7,14 @@ import {
 } from "@phosphor-icons/react";
 import {
   api,
+  extractInventory,
   Button,
   Empty,
   Field,
   InlineInfoBlock,
   Loading,
   Modal,
+  Markdown,
   useSG,
 } from "./shared";
 import { skills, skillLabels } from "@/lib/types";
@@ -95,6 +97,15 @@ export default function AppModal({
     [inventory, setInventory] = useState<any>(null),
     [inventoryJson, setInventoryJson] = useState(""),
     [checked, setChecked] = useState<number[]>([]);
+  const extractionAbort = useRef<AbortController | null>(null);
+  const [extractionProgress, setExtractionProgress] = useState<{
+    message: string;
+    elapsedSeconds: number;
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [extracting, setExtracting] = useState(false);
+  useEffect(() => () => extractionAbort.current?.abort(), []);
   const set = (key: string, value: any) =>
     setValues((s: any) => ({ ...s, [key]: value }));
   useEffect(() => {
@@ -405,6 +416,7 @@ export default function AppModal({
         <>
           <Field label="Lecture">
             <select
+              disabled={extracting}
               value={values.lectureId}
               onChange={(e) => set("lectureId", e.target.value)}
             >
@@ -427,18 +439,70 @@ export default function AppModal({
                 disabled={!values.lectureId || !!busy}
                 onClick={() =>
                   task(async () => {
-                    const result = await api("extractConcepts", {
-                      courseId: location.course,
-                      lectureId: values.lectureId,
-                    });
-                    setInventory(result);
-                    setInventoryJson(JSON.stringify(result, null, 2));
-                    setChecked(result.concepts.map((_: any, i: number) => i));
+                    const controller = new AbortController();
+                    extractionAbort.current = controller;
+                    setExtracting(true);
+                    setExtractionProgress(null);
+                    try {
+                      const result = await extractInventory(
+                        {
+                          courseId: location.course!,
+                          lectureId: values.lectureId,
+                          force: !!values.forceExtraction,
+                        },
+                        setExtractionProgress,
+                        controller.signal,
+                      );
+                      setInventory(result);
+                      setInventoryJson(JSON.stringify(result, null, 2));
+                      setChecked(result.concepts.map((_: any, i: number) => i));
+                    } catch (error) {
+                      if (!controller.signal.aborted) {
+                        setExtractionProgress(null);
+                        throw error;
+                      }
+                      setExtractionProgress({
+                        message:
+                          "Extraction stopped. Completed source batches are saved for your next attempt.",
+                        elapsedSeconds: 0,
+                        completed: 0,
+                        total: 0,
+                      });
+                    } finally {
+                      extractionAbort.current = null;
+                      setExtracting(false);
+                    }
                   }, "Extracting lecture concepts")
                 }
               >
                 Extract concepts from sources
               </Button>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={!!values.forceExtraction}
+                  disabled={extracting}
+                  onChange={(e) => set("forceExtraction", e.target.checked)}
+                />
+                Generate again instead of using a saved extraction
+              </label>
+              {extractionProgress && (
+                <div role="status" aria-live="polite">
+                  <p>{extractionProgress.message}</p>
+                  {extracting && (
+                    <p>
+                      {extractionProgress.elapsedSeconds} seconds elapsed.{" "}
+                      {extractionProgress.completed} of{" "}
+                      {extractionProgress.total} source batches complete.
+                    </p>
+                  )}
+                </div>
+              )}
+              {extracting && (
+                <Button onClick={() => extractionAbort.current?.abort()}>
+                  Cancel extraction
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -458,7 +522,9 @@ export default function AppModal({
                   />
                   <span>
                     <strong>{c.title}</strong>
-                    <p>{c.description}</p>
+                    <p>
+                      <Markdown inline>{c.description}</Markdown>
+                    </p>
                     <small>{c.pageIds.length} cited pages</small>
                   </span>
                 </label>

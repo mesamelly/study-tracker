@@ -228,17 +228,26 @@ export async function structured<T extends z.ZodType>(
   prompt: string,
   schema: T,
   signal?: AbortSignal,
+  onEvent?: (event: ProviderEvent) => void,
 ): Promise<z.infer<T>> {
   let output = "";
-  for await (const event of provider().stream({
-    courseId,
-    prompt,
-    schema,
-    signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(240000)])
-      : AbortSignal.timeout(240000),
-  })) {
-    if (event.type === "text") output = event.text;
+  const timeout = AbortSignal.timeout(240000);
+  try {
+    for await (const event of provider().stream({
+      courseId,
+      prompt,
+      schema,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    })) {
+      onEvent?.(event);
+      if (event.type === "text") output = event.text;
+    }
+  } catch (error) {
+    if (timeout.aborted && !signal?.aborted)
+      throw new Error(
+        "The AI request exceeded four minutes. Please retry; completed extraction batches are cached.",
+      );
+    throw error;
   }
   return schema.parse(
     JSON.parse(output.replace(/^```(?:json)?\s*|\s*```$/g, "")),

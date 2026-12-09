@@ -15,6 +15,7 @@ import {
   Empty,
   Field,
   InlineInfoBlock,
+  Markdown,
   SectionHeaderBlock,
   TitleBlock,
   useSG,
@@ -249,7 +250,9 @@ export default function ConceptGraph() {
             {data.concepts.find((c) => c.id === edge.from_id)?.title} →{" "}
             {data.concepts.find((c) => c.id === edge.to_id)?.title}
           </p>
-          <p>{edge.explanation}</p>
+          <p>
+            <Markdown inline>{edge.explanation}</Markdown>
+          </p>
           <div className="actions">
             <Button onClick={() => openModal("edge", edge)}>
               Correct relationship

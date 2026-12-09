@@ -1,8 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
-import { all, one, owned, workspace } from "../db";
+import { all, one, owned, workspace, type Row } from "../db";
 import { getConcept } from "../store";
-export function searchSources(courseId: string, query: string, limit = 8) {
+import { learningText } from "./source-text";
+export function searchSources(
+  courseId: string,
+  query: string,
+  limit = 8,
+): Row[] {
   const terms = query.match(/[\p{L}\p{N}_]{2,}/gu)?.slice(0, 12) || [];
   if (!terms.length) return [];
   const match = terms.map((s) => `"${s.replace(/"/g, "")}"`).join(" OR ");
@@ -12,7 +17,11 @@ export function searchSources(courseId: string, query: string, limit = 8) {
     courseId,
     "solution",
     limit,
-  );
+  ).map((page) => ({
+    ...page,
+    text: learningText(page.text),
+    excerpt: learningText(page.excerpt),
+  }));
 }
 export function conceptSources(courseId: string, conceptId: string) {
   owned("concepts", courseId, conceptId);
@@ -80,6 +89,7 @@ export function sourceContext(
   }
   let budget = 65000;
   return [...pageMap.values()]
+    .map((p): Row => ({ ...p, text: learningText(p.text) }))
     .map((p) => ({
       pageId: p.id,
       citation: cite(p),

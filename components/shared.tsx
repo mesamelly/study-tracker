@@ -17,6 +17,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { GradientPlayground, playgroundSchema } from "./playground";
 import type { Snapshot } from "@/lib/types";
+import { normalizeMath } from "@/lib/markdown-math";
 export async function api<T = any>(
   action: string,
   payload: unknown = {},
@@ -32,6 +33,54 @@ export async function api<T = any>(
   if (!response.ok || result.error)
     throw new Error(result.error || "Request failed");
   return result.data;
+}
+export async function extractInventory(
+  payload: { courseId: string; lectureId: string; force?: boolean },
+  onProgress: (event: {
+    message: string;
+    elapsedSeconds: number;
+    completed: number;
+    total: number;
+  }) => void,
+  signal: AbortSignal,
+) {
+  const response = await fetch("/api/extract", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok)
+    throw new Error((await response.json()).error || "Extraction failed");
+  if (!response.body) throw new Error("The extraction stream is unavailable");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+      if (done && buffer) {
+        lines.push(buffer);
+        buffer = "";
+      }
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === "progress") onProgress(event);
+        if (event.type === "error") throw new Error(event.error);
+        if (event.type === "done") return event.data;
+      }
+      if (done)
+        throw new Error(
+          "The extraction connection ended before completion. Retry to resume saved source batches.",
+        );
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 export type Location = {
   course?: string;
@@ -179,15 +228,24 @@ export function StatusLabel({ state }: { state: string }) {
     </span>
   );
 }
-export function Markdown({ children }: { children: string }) {
+export function Markdown({
+  children,
+  inline = false,
+}: {
+  children: string;
+  inline?: boolean;
+}) {
+  const Wrapper = inline ? "span" : "div";
   return (
-    <div className="prose">
+    <Wrapper className={`prose${inline ? " prose-inline" : ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkMath]}
         rehypePlugins={[[rehypeKatex, { strict: false, trust: false }]]}
         skipHtml
         urlTransform={defaultUrlTransform}
         components={{
+          p: ({ children }) =>
+            inline ? <span>{children}</span> : <p>{children}</p>,
           pre: ({ children, node }) => {
             const code = node?.children[0];
             return code?.type === "element" &&
@@ -252,9 +310,9 @@ export function Markdown({ children }: { children: string }) {
             ),
         }}
       >
-        {children}
+        {normalizeMath(children)}
       </ReactMarkdown>
-    </div>
+    </Wrapper>
   );
 }
 export function Modal({
