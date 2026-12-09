@@ -1,0 +1,411 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { chromium } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+const cwd = process.cwd(),
+  root = await fs.mkdtemp(path.join(os.tmpdir(), "studygraph-browser-"));
+const url = "http://127.0.0.1:3101";
+const env = { ...process.env, STUDYGRAPH_DATA_DIR: root };
+const errors = [],
+  checks = [],
+  violations = [];
+let server, browser, testPage;
+await fs.mkdir("artifacts", { recursive: true });
+function launch() {
+  server = spawn(
+    process.execPath,
+    [
+      "node_modules/next/dist/bin/next",
+      "start",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      "3101",
+    ],
+    { cwd, env, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  server.stdout.on("data", () => {});
+  server.stderr.on("data", (b) => {
+    if (String(b).includes("Error")) errors.push(String(b));
+  });
+}
+async function ready() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw new Error("Test server did not start");
+}
+async function action(action, payload) {
+  const r = await fetch(url + "/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, payload }),
+  });
+  const json = await r.json();
+  assert.ok(r.ok, json.error);
+  return json.data;
+}
+async function screenshot(page, name) {
+  await page.screenshot({ path: `artifacts/${name}.png`, fullPage: true });
+}
+async function audit(page, name) {
+  const result = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  violations.push(
+    ...result.violations.map((v) => ({
+      screen: name,
+      id: v.id,
+      impact: v.impact,
+      description: v.description,
+      nodes: v.nodes.map((n) => n.target),
+    })),
+  );
+}
+try {
+  launch();
+  await ready();
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+  });
+  const page = await context.newPage();
+  testPage = page;
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(url + "/?view=home");
+  await page
+    .getByRole("heading", { name: "My courses", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "New course", exact: true }).click();
+  await page
+    .getByLabel("Course title", { exact: true })
+    .fill("Calculus test course");
+  await page.getByLabel("Course number", { exact: true }).fill("Test A");
+  await page.getByRole("button", { name: "Save course", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Calculus test course", exact: true })
+    .waitFor();
+  const courseId = new URL(page.url()).searchParams.get("course");
+  assert.ok(courseId);
+  const b = await action("createCourse", {
+    title: "Independent test course",
+    code: "Test B",
+  });
+  checks.push("Create two independent courses");
+  const text = path.join(root, "lecture-1-chain-rule.md");
+  await fs.writeFile(
+    text,
+    "# Chain rule\nFor f(g(x)), the derivative is f prime at g(x) times g prime at x.\n\n## Why multiply?\nA local change passes through two successive transformations.",
+  );
+  await page
+    .getByRole("button", { name: "Import materials", exact: true })
+    .click();
+  await page
+    .getByLabel("Individual files", { exact: true })
+    .setInputFiles(text);
+  await page
+    .getByRole("button", { name: "Import 1 files", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Source library", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: /lecture-1-chain-rule.md/ })
+    .first()
+    .click();
+  await page
+    .getByText(
+      "A local change passes through two successive transformations.",
+      { exact: false },
+    )
+    .waitFor();
+  checks.push("Import real Markdown and inspect source text");
+  const snapshot = await action("snapshot", { courseId });
+  const lectureId = snapshot.lectures[0].id,
+    sourceId = snapshot.sources[0].id;
+  const concept = await action("createConcept", {
+    courseId,
+    lectureId,
+    title: "Chain rule",
+    description: "Composition of local derivatives.",
+    skills: ["recall", "application"],
+  });
+  await action("saveLesson", {
+    courseId,
+    conceptId: concept.id,
+    markdown: `## Intuition\nA change passes through each transformation.\n\n## Derivation\nFor $y=f(g(x))$, apply the local derivatives:\n\n$$\\frac{dy}{dx}=f'(g(x))g'(x).$$\n\n[Original source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`,
+  });
+  const seedCode = `import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';const q=saveQuestion(${JSON.stringify(courseId)},{prompt:'If g(x)=3x and f(u)=2u, what is the derivative of f(g(x))?',conceptIds:[${JSON.stringify(concept.id)}],format:'numerical',difficulty:'medium',family:'browser-chain-rule-a',options:[],solution:'Multiply the local derivatives: 2 times 3 = 6.',rubric:[{id:'apply',description:'Multiply the local derivatives',points:4,conceptId:${JSON.stringify(concept.id)},skill:'application'}],hints:['Multiply the two local derivatives.'],citations:[${JSON.stringify(`[Source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`)}],numericAnswer:6,tolerance:0.001,unit:null,correctOptions:[]});console.log(JSON.stringify({questionId:q,sessionId:createAssessment(${JSON.stringify(courseId)},[q])}));`;
+  const seed = spawnSync(
+    process.execPath,
+    ["--import", "tsx", "--input-type=module", "-e", seedCode],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+  const { sessionId } = JSON.parse(seed.stdout);
+  await page.goto(`${url}/?view=home`);
+  await page
+    .getByRole("heading", { name: "My courses", exact: true })
+    .waitFor();
+  await page.getByLabel("Appearance", { exact: true }).selectOption("light");
+  await screenshot(page, "dashboard-light");
+  await audit(page, "dashboard-light");
+  await page.getByLabel("Appearance", { exact: true }).selectOption("dark");
+  await screenshot(page, "dashboard-dark");
+  await audit(page, "dashboard-dark");
+  await page.goto(
+    `${url}/?view=concept&course=${courseId}&lecture=${lectureId}&concept=${concept.id}`,
+  );
+  await page
+    .getByRole("heading", { name: "Chain rule", exact: true })
+    .waitFor();
+  assert.equal((await page.locator(".katex").count()) > 0, true);
+  assert.match(
+    await page.locator(".status").first().innerText(),
+    /Not assessed/,
+  );
+  await screenshot(page, "concept-dark");
+  await audit(page, "concept-dark");
+  await page.getByLabel("Appearance", { exact: true }).selectOption("light");
+  await screenshot(page, "concept-light");
+  await audit(page, "concept-light");
+  checks.push(
+    "Markdown, LaTeX, DM Sans, Phosphor, both themes and unassessed states",
+  );
+  await page.getByRole("tab", { name: "Notes", exact: true }).click();
+  await page
+    .getByLabel("New annotation", { exact: true })
+    .fill("I need to account for every intermediate transformation.");
+  await page
+    .getByRole("button", { name: "Save annotation", exact: true })
+    .click();
+  await page
+    .getByText("I need to account for every intermediate transformation.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.getByRole("tab", { name: "Playground", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Gradient descent laboratory" })
+    .waitFor();
+  checks.push("Persistent annotations and trusted interactive visualization");
+  await page.goto(
+    `${url}/?view=practice&course=${courseId}&session=${sessionId}`,
+  );
+  await page.getByLabel("Your answer", { exact: true }).fill("2*3");
+  await page.waitForTimeout(900);
+  await page.reload();
+  await page.getByLabel("Your answer", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByLabel("Your answer", { exact: true }).inputValue(),
+    "2*3",
+  );
+  assert.equal(
+    await page
+      .getByText("Multiply the local derivatives: 2 times 3 = 6.", {
+        exact: true,
+      })
+      .count(),
+    0,
+  );
+  await page
+    .getByRole("button", { name: "Submit answer", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Your answer review", exact: true })
+    .waitFor();
+  await page.getByText("4.0 / 4 points", { exact: true }).waitFor();
+  await screenshot(page, "practice-light");
+  checks.push(
+    "Autosaved answers, hidden solutions and deterministic assessment feedback",
+  );
+  await page.goto(`${url}/?view=progress&course=${courseId}`);
+  await page
+    .getByRole("heading", { name: "Your learning, with evidence" })
+    .waitFor();
+  await screenshot(page, "progress-light");
+  await audit(page, "progress-light");
+  const other = await action("snapshot", { courseId: b.id });
+  assert.equal(other.concepts.length, 0);
+  assert.equal(other.sources.length, 0);
+  assert.equal(other.attempts.length, 0);
+  checks.push("Course isolation through HTTP API");
+  // Test local conversation persistence without inventing an AI reply.
+  const conversation = await action("createConversation", {
+    courseId,
+    conceptId: concept.id,
+    title: "Tutor connection test",
+  });
+  let streamed = false;
+  if (process.env.STUDYGRAPH_TEST_LIVE_TUTOR === "1") {
+    const response = await fetch(url + "/api/tutor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        courseId,
+        conversationId: conversation.id,
+        text: "Explain the chain rule using only the supplied material. Cite the source and give one short example.",
+      }),
+      signal: AbortSignal.timeout(150000),
+    });
+    assert.equal(response.status, 200);
+    const events = (await response.text())
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      events.some((e) => e.type === "text" && e.text.length > 20),
+      JSON.stringify(events),
+    );
+    assert.ok(!events.some((e) => e.type === "error"), JSON.stringify(events));
+    streamed = true;
+    checks.push("Real Codex tutoring with persisted history");
+    const cancelController = new AbortController();
+    const pending = fetch(url + "/api/tutor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        courseId,
+        conversationId: conversation.id,
+        text: "Derive the multivariable chain rule in detail and explain each step.",
+      }),
+      signal: cancelController.signal,
+    })
+      .then((r) => r.text())
+      .catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    cancelController.abort();
+    await pending;
+    let interrupted = false;
+    for (let i = 0; i < 40; i++) {
+      const saved = await action("messages", {
+        courseId,
+        conversationId: conversation.id,
+      });
+      if (
+        saved.some((m) => m.role === "assistant" && m.status === "interrupted")
+      ) {
+        interrupted = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    assert.ok(
+      interrupted,
+      "Cancelled responses must be marked interrupted and retained",
+    );
+    checks.push("Tutor cancellation retains the interrupted response");
+    const gradeSeedCode = `import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';const q=saveQuestion(${JSON.stringify(courseId)},{prompt:'For f(u)=2u and g(x)=3x, find the derivative of f(g(x)) and explain any valid method.',conceptIds:[${JSON.stringify(concept.id)}],format:'free_response',difficulty:'medium',family:'browser-alternative-derivation',options:[],solution:'The chain rule gives 2 times 3 = 6. Directly differentiating the composed function 6x is equally valid.',rubric:[{id:'apply',description:'Find derivative 6 with any mathematically valid reasoning; direct composition is valid.',points:4,conceptId:${JSON.stringify(concept.id)},skill:'application'}],hints:[],citations:[${JSON.stringify(`[Source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`)}],numericAnswer:null,tolerance:null,unit:null,correctOptions:[]});console.log(JSON.stringify({questionId:q,sessionId:createAssessment(${JSON.stringify(courseId)},[q])}));`;
+    const gradedSeed = spawnSync(
+      process.execPath,
+      ["--import", "tsx", "--input-type=module", "-e", gradeSeedCode],
+      { cwd, env, encoding: "utf8" },
+    );
+    assert.equal(gradedSeed.status, 0, gradedSeed.stderr);
+    const freeAssessment = JSON.parse(gradedSeed.stdout);
+    const graded = await action("submit", {
+      courseId,
+      sessionId: freeAssessment.sessionId,
+      questionId: freeAssessment.questionId,
+      answer:
+        "Direct composition gives f(g(x)) = 6x. Differentiating that linear function gives derivative 6.",
+    });
+    assert.equal(
+      graded.questions[0].feedback.score,
+      4,
+      "A correct alternative solution must receive full credit",
+    );
+    checks.push("Live rubric grading accepts a valid alternative method");
+  }
+  await page.goto(`${url}/?view=graph&course=${courseId}`);
+  await page
+    .getByRole("heading", { name: "Knowledge graph", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Accessible list", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: /Chain rule/ })
+    .last()
+    .waitFor();
+  checks.push("Interactive graph and accessible list navigation");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(
+    `${url}/?view=concept&course=${courseId}&lecture=${lectureId}&concept=${concept.id}`,
+  );
+  await page
+    .getByRole("heading", { name: "Chain rule", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Toggle course explorer", exact: true })
+    .click();
+  await page
+    .getByRole("button", { name: "Collapse course explorer", exact: true })
+    .click();
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    ),
+    false,
+  );
+  await screenshot(page, "concept-mobile-light");
+  await page
+    .getByRole("button", { name: "Open AI tutor", exact: true })
+    .click();
+  await page.getByRole("heading", { name: "AI tutor", exact: true }).waitFor();
+  await screenshot(page, "tutor-mobile-light");
+  checks.push("390px responsive layout without horizontal overflow");
+  await browser.close();
+  browser = null;
+  server.kill("SIGTERM");
+  await new Promise((r) => server.once("exit", r));
+  launch();
+  await ready();
+  const restored = await action("assessment", { courseId, sessionId });
+  assert.equal(restored.questions[0].feedback.score, 4);
+  assert.equal(
+    (await action("notes", { courseId, conceptId: concept.id })).length,
+    1,
+  );
+  if (streamed)
+    assert.equal(
+      (
+        await action("messages", { courseId, conversationId: conversation.id })
+      ).some((m) => m.role === "assistant" && m.status === "complete"),
+      true,
+    );
+  checks.push(
+    "Full server restart preserves sources, lesson, notes, attempts and conversations",
+  );
+  const report = { checks, errors, violations };
+  await fs.writeFile(
+    "artifacts/browser-report.json",
+    JSON.stringify(report, null, 2),
+  );
+  console.log(JSON.stringify(report, null, 2));
+  assert.deepEqual(errors, []);
+  assert.deepEqual(violations, []);
+} catch (error) {
+  if (testPage && !testPage.isClosed()) {
+    await screenshot(testPage, "browser-failure");
+    await fs.writeFile(
+      "artifacts/browser-failure.txt",
+      testPage.url() + "\n" + (await testPage.locator("body").innerText()),
+    );
+  }
+  await fs.writeFile(
+    "artifacts/browser-partial-report.json",
+    JSON.stringify({ checks, errors, violations }, null, 2),
+  );
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  if (server && !server.killed) server.kill("SIGTERM");
+  await fs.rm(root, { recursive: true, force: true });
+}

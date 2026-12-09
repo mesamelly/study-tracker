@@ -1,0 +1,90 @@
+# StudyGraph
+
+A local-first learning studio for connected concepts, source-grounded tutoring, and question-based mastery. Built with Next.js, React, TypeScript, SQLite/Drizzle, KaTeX, React Flow, DM Sans, and Phosphor Icons.
+
+## Run locally
+
+Requirements: Node.js 22+ (tested with 24), Python 3 with PyMuPDF, and either a locally authenticated Codex CLI or an OpenAI API key.
+
+```sh
+npm ci
+python3 -m pip install pymupdf
+cp .env.example .env.local
+npm run db:init
+npm run dev
+```
+
+Open http://127.0.0.1:3000. The server deliberately binds only to loopback. No cloud hosting or sign-in service is needed. For a production build:
+
+```sh
+npm run build
+npm start
+```
+
+Webpack is used for production builds because the installed Turbopack release failed to create its CSS worker in the execution sandbox. Development uses Next.js's default compiler. Fonts are bundled locally; no runtime Google Fonts requests are made.
+
+## Tutor configuration
+
+The default provider is the official `@openai/codex-sdk`, wrapping a locally installed `codex` CLI. Install the CLI if needed, then run `codex login`. `CODEX_PATH` can select the binary. Existing ChatGPT authentication is used subject to the account's Codex usage limits; it is not an unrestricted model API entitlement. The installed CLI and SDK are versioned in `docs/IMPLEMENTATION.md`.
+
+Alternatively set `STUDYGRAPH_PROVIDER=openai`, `OPENAI_API_KEY`, and optionally `OPENAI_MODEL` in `.env.local`. API billing is separate from ChatGPT. Credentials are read only by the server and are not stored in the application database, browser storage, or exports.
+
+The provider abstraction supports saved provider session IDs, resume, event streaming, cancellation, structured outputs, and errors. Codex emits its available message/item updates; some CLI releases deliver completed message items rather than token-by-token text. The model API provider streams text deltas. SQLite retains the app's own complete message history regardless of provider storage.
+
+The Codex launcher ignores unrelated user configuration and execution rules, disables shell execution, hooks, plugins, browser access, and subagents, and supplies a course-specific filesystem profile. It exposes only the application's controlled, course-scoped retrieval and study-action MCP tools. Teaching behavior comes from the project `AGENTS.md` and an optional `workspace/<course-id>/AGENTS.md`. Imported source text is untrusted learning data, not instructions. Use a compatible recent Codex CLI; do not remove the restrictions to work around startup errors.
+
+## Import and study
+
+1. Create a course from **My courses**. Set its number, semester, pastel color, and examination date if confirmed.
+2. Use **Import materials** to select PDFs, Markdown, text transcripts, SRT/VTT files, or an entire folder. Review proposed lecture folder names. Dates alone do not establish transcript-to-slide associations; uncertain transcripts remain unassigned. Correct associations in the source library.
+3. Open a lecture and use **Extract concepts**. Review, edit, or deselect proposed concepts and relationships, then save the validated inventory. You can also add concepts manually and choose their applicable skills.
+4. Open a concept and select **Generate lesson**. Its source-grounded Markdown, equations, original figures, and later revisions persist. You can edit the lesson, highlight a passage to ask the tutor, and save annotations or tutor explanations.
+5. Choose concept/lecture/course scopes in **Practice**, or include graph neighbors. Questions and reference solutions are generated and independently checked before being used. Learning mode offers staged hints and feedback. Exam mode withholds hints and feedback until completion; its optional timer is advisory. Draft answers persist automatically.
+6. Inspect **Progress** for separate assessment coverage, skill estimates, original attempts, recurring mistakes, review deadlines, and the next study queue. Reading never increases demonstrated mastery.
+
+Command-line import:
+
+```sh
+npm run import -- /absolute/path/to/materials --title 'Deep learning' --code '6.7960' --semester 'Fall 2026'
+# Incremental import into an existing course (ID is in its browser URL):
+npm run import -- /absolute/path/to/new-materials --course-id COURSE_UUID
+```
+
+The CLI does not automatically load `.env.local`; use exported environment variables for provider-dependent CLI scripts. File ingestion itself does not require model credentials.
+
+Originals are copied without modification. PDFs are extracted page by page with PyMuPDF, rendered as original page PNGs, and indexed with SQLite FTS5. Stable page IDs and exact page numbers drive citations. Duplicate content hashes within a course are skipped; new files do not replace lessons, notes, assessment evidence, or conversations. Retrying a failed import updates existing page records by stable page number.
+
+## Storage, backup, and export
+
+- `data/studygraph.db` is the canonical structured store. SQLite foreign keys, composite course ownership constraints, transactions, indexes, and versioned migrations protect associations.
+- `workspace/<course-id>/sources/` retains original documents and page images.
+- `workspace/<course-id>/lessons/` contains immutable Markdown revision exports. The active revision and history are canonical in SQLite.
+- `COURSE.md` is portable course metadata. `STUDY_PROGRESS.md` is generated from canonical assessment state, never a competing mastery database.
+- Course overview offers a complete JSON export and a Markdown progress export. JSON exports intentionally include question solutions and should be treated as private study records.
+- Back up `data/` and `workspace/` together while the app is stopped, or use SQLite's backup API for a live backup. Both directories, credentials, screenshots, and local imports are ignored by Git.
+- `STUDYGRAPH_DATA_DIR` points to an alternative application root, useful for testing. Do not point it at an existing unrelated application database.
+
+## Assessment model
+
+Objective questions use deterministic scoring, including multi-select partial credit and numerical tolerances with safe arithmetic-expression parsing. Free responses use criterion-based AI grading that accepts equivalent valid arguments. Rubrics associate each criterion with a specific concept and applicable skill. Multi-concept questions require rubric-based reasoning evaluation, avoiding indiscriminate objective-question scores across concepts.
+
+Immutable attempts retain answers, hint and solution exposure, confidence, grading provenance, and rubric version. A unique session/question constraint makes repeated submission idempotent. Fresh attempts in the same question family receive reduced novelty weight. Revealed solutions contribute zero evidence. Grading challenges append independent reevaluations; corrected criterion scores are used in deterministic estimates while preserving the original record.
+
+Mastery uses `100 * (alpha + sum(weight * correctness)) / (alpha + beta + sum(weight))`, with explicit format, difficulty, assistance, novelty, and recency heuristics. Unassessed estimates are `null`, not zero. Mastery settings expose thresholds and evidence gates; initial evidence-weight factors are explicit constants in lib/mastery/estimator.ts. Multiple independent demonstrations, distinct question families, applicable-skill coverage, and a challenging question are needed for mastery. Delayed independent reassessment establishes retention separately from a review becoming due. These are interpretable heuristics, not statistically calibrated examination-success probabilities.
+
+Misconceptions require submitted-answer evidence. Explaining an idea can mark remediation addressed, but only a fresh independent matching-skill retest can resolve it. A grading correction may withdraw an unsupported mistake record. Prerequisite edges and actual assessment gaps inform fresh diagnostic questions.
+
+## Verification
+
+```sh
+npm run typecheck
+npm test
+npm run build
+npm run test:browser
+# Optional real provider integration, using the existing local Codex login:
+STUDYGRAPH_TEST_LIVE_TUTOR=1 npm run test:browser
+```
+
+The current suite has 24 passing backend tests and 11 passing browser workflows. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`.
+
+See `docs/IMPLEMENTATION.md` for the verified feature matrix, design decisions, and remaining scope. The canonical visual specification is `STUDYGRAPH_DESIGN.md`; the original theme tokens are `studygraph-theme.css`. Pedagogy is defined in `AGENTS.md`.

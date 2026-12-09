@@ -1,0 +1,12 @@
+node_modules/
+.next/
+data/*
+!data/.gitkeep
+workspace/*
+!workspace/.gitkeep
+.env*
+!.env.example
+artifacts/
+playwright-report/
+*.tsbuildinfo
+.DS_Store
