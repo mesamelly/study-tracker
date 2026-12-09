@@ -12,14 +12,16 @@ function closing(text: string, marker: string, start: number) {
 }
 
 /** Accept model-style TeX delimiters without changing stored Markdown or code. */
-export function normalizeMath(markdown: string) {
+export function normalizeMath(markdown: string, pipeToken?: string) {
   if (
     !markdown.includes("\\(") &&
     !markdown.includes("\\[") &&
-    !markdown.includes("$$")
+    !markdown.includes("$")
   )
     return markdown;
   let output = "";
+  const protectPipes = (math: string) =>
+    pipeToken ? math.replaceAll("|", pipeToken) : math;
   let at = 0;
   while (at < markdown.length) {
     const character = markdown[at];
@@ -74,8 +76,10 @@ export function normalizeMath(markdown: string) {
           /^[ \t]*$/.test(markdown.slice(lineStart, at)) &&
           /^[ \t\r]*$/.test(markdown.slice(stop + marker.length, end));
         output += standalone
-          ? "$$\n" + markdown.slice(at + 2, stop).trim() + "\n$$"
-          : markdown.slice(at, stop + marker.length);
+          ? "$$\n" + protectPipes(markdown.slice(at + 2, stop).trim()) + "\n$$"
+          : marker +
+            protectPipes(markdown.slice(at + marker.length, stop)) +
+            marker;
         at = stop + marker.length;
         continue;
       }
@@ -90,7 +94,9 @@ export function normalizeMath(markdown: string) {
       if (stop >= 0) {
         const math = markdown.slice(at + 2, stop).trim();
         if (math) {
-          output += display ? "\n\n$$\n" + math + "\n$$\n\n" : "$" + math + "$";
+          output += display
+            ? "\n\n$$\n" + protectPipes(math) + "\n$$\n\n"
+            : "$" + protectPipes(math) + "$";
           at = stop + 2;
           continue;
         }
@@ -100,4 +106,24 @@ export function normalizeMath(markdown: string) {
     at++;
   }
   return output;
+}
+
+export function mathPipeToken(markdown: string) {
+  let token = "STUDYGRAPHMATHPIPE";
+  while (markdown.includes(token)) token += "X";
+  return token;
+}
+
+type SyntaxNode = { type: string; value?: string; children?: SyntaxNode[] };
+
+/** Restore formula bars after table parsing and before KaTeX sees the formula. */
+export function restoreMathPipes({ token }: { token: string }) {
+  return (tree: SyntaxNode) => {
+    const visit = (node: SyntaxNode) => {
+      if (typeof node.value === "string")
+        node.value = node.value.replaceAll(token, "|");
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
 }

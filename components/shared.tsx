@@ -14,10 +14,15 @@ import {
 import { XIcon, SpinnerGapIcon } from "@phosphor-icons/react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkMath from "remark-math";
+import remarkGfm from "remark-gfm";
 import rehypeKatex from "rehype-katex";
 import { GradientPlayground, playgroundSchema } from "./playground";
 import type { Snapshot } from "@/lib/types";
-import { normalizeMath } from "@/lib/markdown-math";
+import {
+  mathPipeToken,
+  normalizeMath,
+  restoreMathPipes,
+} from "@/lib/markdown-math";
 export async function api<T = any>(
   action: string,
   payload: unknown = {},
@@ -236,14 +241,28 @@ export function Markdown({
   inline?: boolean;
 }) {
   const Wrapper = inline ? "span" : "div";
+  const pipeToken = mathPipeToken(children);
   return (
     <Wrapper className={`prose${inline ? " prose-inline" : ""}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkMath]}
-        rehypePlugins={[[rehypeKatex, { strict: false, trust: false }]]}
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath]}
+        rehypePlugins={[
+          [restoreMathPipes, { token: pipeToken }],
+          [rehypeKatex, { strict: false, trust: false }],
+        ]}
         skipHtml
         urlTransform={defaultUrlTransform}
         components={{
+          table: ({ children }) => (
+            <div
+              className="table-scroll"
+              role="region"
+              aria-label="Scrollable table"
+              tabIndex={0}
+            >
+              <table>{children}</table>
+            </div>
+          ),
           p: ({ children }) =>
             inline ? <span>{children}</span> : <p>{children}</p>,
           pre: ({ children, node }) => {
@@ -310,7 +329,7 @@ export function Markdown({
             ),
         }}
       >
-        {normalizeMath(children)}
+        {normalizeMath(children, pipeToken)}
       </ReactMarkdown>
     </Wrapper>
   );

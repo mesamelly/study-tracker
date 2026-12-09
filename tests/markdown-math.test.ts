@@ -82,3 +82,34 @@ $$`;
   assert.equal(normalizeMath(normalized), normalized);
   assert.ok(!html.includes("katex-error"));
 });
+
+test("pipe tables render semantic columns and equations inside their cells", () => {
+  const source = String.raw`| Symbol | Role | Shape |
+|---|---|---:|
+| \(x^{(i)}\) | Input | \(d\times 1\) |
+| $W$ | Weights | $m\times n$ |`;
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.ok(html.includes("<table>"));
+  assert.equal((html.match(/<th(?:>| )/g) || []).length, 3);
+  assert.equal((html.match(/<td(?:>| )/g) || []).length, 6);
+  assert.equal((html.match(/class="katex"/g) || []).length, 4);
+  assert.ok(!html.includes("katex-error"));
+  assert.ok(!html.includes("|---|"));
+});
+
+test("vertical bars in table mathematics do not create extra columns", () => {
+  const source = String.raw`| Meaning | Expression |
+|---|---|
+| Absolute value | \(\left|x\right|\) |
+| Norm | $\|x\|_2$ |
+| Probability | \(P(A|B)\) |`;
+  const html = renderToStaticMarkup(
+    createElement(Markdown, { children: source }),
+  );
+  assert.equal((html.match(/<td(?:>| )/g) || []).length, 6);
+  assert.equal((html.match(/class="katex"/g) || []).length, 3);
+  assert.ok(html.includes("∥"));
+  assert.ok(!html.includes("katex-error"));
+});

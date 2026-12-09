@@ -139,7 +139,7 @@ try {
   await action("saveLesson", {
     courseId,
     conceptId: concept.id,
-    markdown: `## Intuition\nA change passes through each transformation. The input is \\(x\\), with local derivative \\(f'(g(x))\\).\n\n## Derivation\nFor $y=f(g(x))$, apply the local derivatives:\n\n$$\\frac{dy}{dx}=f'(g(x))g'(x).$$\n\n\\[A=\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\]\n\n[Original source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`,
+    markdown: `## Intuition\nA change passes through each transformation. The input is \\(x\\), with local derivative \\(f'(g(x))\\).\n\n## Derivation\nFor $y=f(g(x))$, apply the local derivatives:\n\n$$\\frac{dy}{dx}=f'(g(x))g'(x).$$\n\n\\[A=\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}\\]\n\n| Symbol | Meaning |\n|---|---|\n| \\(\\left|x\\right|\\) | Absolute value |\n| $\\|x\\|_2$ | Euclidean norm |\n| \\(P(A|B)\\) | Conditional probability |\n\n[Original source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`,
   });
   const seedCode = `import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';const q=saveQuestion(${JSON.stringify(courseId)},{prompt:'If g(x)=3x and f(u)=2u, what is the derivative of f(g(x))?',conceptIds:[${JSON.stringify(concept.id)}],format:'numerical',difficulty:'medium',family:'browser-chain-rule-a',options:[],solution:'Multiply the local derivatives: 2 times 3 = 6.',rubric:[{id:'apply',description:'Multiply the local derivatives',points:4,conceptId:${JSON.stringify(concept.id)},skill:'application'}],hints:['Multiply the two local derivatives.'],citations:[${JSON.stringify(`[Source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`)}],numericAnswer:6,tolerance:0.001,unit:null,correctOptions:[]});console.log(JSON.stringify({questionId:q,sessionId:createAssessment(${JSON.stringify(courseId)},[q])}));`;
   const seed = spawnSync(
@@ -232,9 +232,12 @@ try {
     .getByRole("heading", { name: "Chain rule", exact: true })
     .waitFor();
   assert.equal((await page.locator(".katex").count()) > 0, true);
-  assert.ok((await page.locator(".lesson-content .katex").count()) >= 5);
+  assert.ok((await page.locator(".lesson-content .katex").count()) >= 8);
   assert.equal(await page.locator(".lesson-content .katex-display").count(), 2);
   assert.equal(await page.locator(".katex-error").count(), 0);
+  assert.equal(await page.locator(".lesson-content table").count(), 1);
+  assert.equal(await page.locator(".lesson-content td").count(), 6);
+  await page.locator(".lesson-content table").scrollIntoViewIfNeeded();
   assert.match(
     await page.locator(".status").first().innerText(),
     /Not assessed/,
@@ -245,7 +248,7 @@ try {
   await screenshot(page, "concept-light");
   await audit(page, "concept-light");
   checks.push(
-    "Markdown, LaTeX, DM Sans, Phosphor, both themes and unassessed states",
+    "Markdown tables, LaTeX with vertical bars, DM Sans, Phosphor, both themes and unassessed states",
   );
   await page.getByRole("tab", { name: "Notes", exact: true }).click();
   await page

@@ -1026,9 +1026,27 @@ button.primary:hover:not(:disabled) {
   padding: 10px 0;
   max-width: 100%;
 }
+.prose .table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
 .prose table {
-  display: block;
-  overflow: auto;
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+  line-height: 1.55;
+}
+.prose th,
+.prose td {
+  border: 1px solid var(--sg-border);
+  padding: 10px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+.prose th {
+  background: var(--sg-info-bg);
+  font-weight: 600;
 }
 .selection-toolbar {
   position: sticky;
