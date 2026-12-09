@@ -11,6 +11,7 @@ import {
   run,
   setPreference,
   workspace,
+  resolveConceptId,
 } from "./db";
 import { courses as coursesTable } from "./db/schema";
 import { estimateMastery, defaultConfig } from "./mastery/estimator";
@@ -48,6 +49,7 @@ export function createCourse(input: {
   return courseId;
 }
 export function getConcept(courseId: string, conceptId: string): Concept {
+  conceptId = resolveConceptId(courseId, conceptId);
   const c = owned("concepts", courseId, conceptId);
   const ev = all<Evidence>(
     "SELECT * FROM assessment_evidence WHERE course_id=? AND concept_id=?",
@@ -104,7 +106,7 @@ export function getConcept(courseId: string, conceptId: string): Concept {
 export function snapshot(courseId?: string) {
   const concepts = courseId
     ? all(
-        "SELECT id FROM concepts WHERE course_id=? ORDER BY created_at,title",
+        "SELECT id FROM concepts WHERE course_id=? ORDER BY lecture_id,position,created_at,rowid",
         courseId,
       ).map((c) => getConcept(courseId, c.id))
     : [];
@@ -128,6 +130,12 @@ export function snapshot(courseId?: string) {
   return {
     courses,
     concepts,
+    conceptAliases: courseId
+      ? all(
+          "SELECT id,target_id FROM concept_aliases WHERE course_id=?",
+          courseId,
+        )
+      : [],
     lectures: courseId
       ? all(
           "SELECT * FROM lectures WHERE course_id=? ORDER BY position,title",
@@ -256,6 +264,7 @@ export function exportCourse(courseId: string) {
     "concept_sources",
     "concept_edges",
     "concept_revisions",
+    "concept_aliases",
     "conversations",
     "messages",
     "notes",

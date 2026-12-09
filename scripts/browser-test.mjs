@@ -160,7 +160,7 @@ try {
     const pages=all('SELECT p.*,s.name FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE p.course_id=? AND s.lecture_id=? AND s.kind<>? ORDER BY s.name,p.page',courseId,lectureId,'solution');
     const packets=inventoryBatches(pages.map(p=>({pageId:p.id,page:p.page,name:p.name,text:p.text})));
     const lecture=all('SELECT title FROM lectures WHERE id=?',lectureId)[0].title;
-    const fingerprint=createHash('sha256').update(JSON.stringify({version:2,lecture,packets})).digest('hex');
+    const fingerprint=createHash('sha256').update(JSON.stringify({version:3,lecture,packets})).digest('hex');
     const directory=path.join(workspace,courseId,'cache','concept-extraction');
     fs.mkdirSync(directory,{recursive:true});
     fs.writeFileSync(path.join(directory,lectureId+'-'+fingerprint+'-complete.json'),JSON.stringify({concepts:[{title:'Chain rule',description:${JSON.stringify(String.raw`Differentiate \(f(g(x))\) using local derivatives.`)},alternativeNames:[],objectives:['Apply the chain rule'],skills:['recall','application'],pageIds:[pages[0].id]}],relationships:[]}));

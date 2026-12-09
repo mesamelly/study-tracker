@@ -221,7 +221,7 @@ export async function POST(request: Request) {
         owned("lectures", c, uuid.parse(p.lectureId));
         const cid = id();
         run(
-          "INSERT INTO concepts(id,course_id,lecture_id,title,description,skills,created_at) VALUES(?,?,?,?,?,?,?)",
+          "INSERT INTO concepts(id,course_id,lecture_id,title,description,skills,created_at,position) VALUES(?,?,?,?,?,?,?,?)",
           cid,
           c,
           p.lectureId,
@@ -237,6 +237,11 @@ export async function POST(request: Request) {
               .parse(p.skills || skills),
           ),
           now(),
+          (one(
+            "SELECT MAX(position) AS position FROM concepts WHERE course_id=? AND lecture_id=?",
+            c,
+            p.lectureId,
+          )?.position ?? -1) + 1,
         );
         for (const page of all(
           "SELECT p.id FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE p.course_id=? AND s.lecture_id=? AND s.kind<>?",

@@ -32,6 +32,8 @@ When I provide course materials, use them as the primary source of truth for the
 
 Teach in manageable modules, usually one lecture or a coherent set of related concepts at a time. If I ask for a comprehensive review, cover the requested scope and provide a clear sequence instead of giving an overwhelming wall of unstructured information.
 
+Organize each full lecture into about 6–8 substantial study concepts, in a logical learning sequence. Keep definitions, individual derivation steps, examples, and caveats as subtopics within these pages. A short lecture may need fewer concepts. Preserve the coverage checklist inside the grouped topics; fewer navigation nodes should not mean omitted mathematics. Each concept should develop one connected argument, with a concise description and a few focused learning objectives. Avoid both tiny standalone fragments and unrelated catch-all topics.
+
 Build each lesson around one coherent line of reasoning. Choose the route that makes the concept easiest to understand:
 
 - **Deductive:** State the central claim or conclusion early, establish the assumptions, and derive why the claim follows. Use an example to test its meaning and explain where the argument stops applying.

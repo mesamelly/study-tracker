@@ -26,6 +26,14 @@ if (!sqlite.prepare("SELECT version FROM migrations WHERE version=2").get()) {
     ),
   );
 }
+if (!sqlite.prepare("SELECT version FROM migrations WHERE version=3").get()) {
+  sqlite.exec(
+    fs.readFileSync(
+      path.join(process.cwd(), "lib/db/003_concept_consolidation.sql"),
+      "utf8",
+    ),
+  );
+}
 export const db = drizzle(sqlite, { schema });
 export type Row = Record<string, any>;
 export function all<T = Row>(sql: string, ...params: unknown[]): T[] {
@@ -42,6 +50,13 @@ export function now() {
 }
 export function id() {
   return crypto.randomUUID();
+}
+export function resolveConceptId(courseId: string, conceptId: string) {
+  return (one(
+    "SELECT target_id FROM concept_aliases WHERE course_id=? AND id=?",
+    courseId,
+    conceptId,
+  )?.target_id || conceptId) as string;
 }
 export function owned(table: string, course: string, entity: string) {
   if (

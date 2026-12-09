@@ -105,6 +105,7 @@ export default function StudyApp() {
       >
     >({});
   const current = useRef(location),
+    conceptAliases = useRef<{ id: string; target_id: string }[]>([]),
     requestId = useRef(0),
     prefsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   current.current = location;
@@ -114,6 +115,19 @@ export default function StudyApp() {
       courseId: current.current.course,
     });
     if (n === requestId.current) {
+      conceptAliases.current = snapshot.conceptAliases || [];
+      const alias = conceptAliases.current.find(
+        (item) => item.id === current.current.concept,
+      );
+      if (alias) {
+        const next = { ...current.current, concept: alias.target_id };
+        current.current = next;
+        setLocation(next);
+        const query = new URLSearchParams();
+        for (const [key, value] of Object.entries(next))
+          if (value) query.set(key, value);
+        window.history.replaceState({}, "", `/?${query}`);
+      }
       setData(snapshot);
       if (current.current.course)
         setTrees((previous) => ({
@@ -144,6 +158,10 @@ export default function StudyApp() {
       if (updates.view !== "practice") next.session = undefined;
     }
     if (next.view === "home") next = { view: "home" };
+    const alias = conceptAliases.current.find(
+      (item) => item.id === next.concept,
+    );
+    if (alias) next.concept = alias.target_id;
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(next))
       if (value) query.set(key, value);

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { all, one, owned, workspace, type Row } from "../db";
+import { all, one, owned, resolveConceptId, workspace, type Row } from "../db";
 import { getConcept } from "../store";
 import { learningText } from "./source-text";
 export function searchSources(
@@ -24,6 +24,7 @@ export function searchSources(
   }));
 }
 export function conceptSources(courseId: string, conceptId: string) {
+  conceptId = resolveConceptId(courseId, conceptId);
   owned("concepts", courseId, conceptId);
   return all(
     "SELECT p.*,s.name,s.kind FROM concept_sources cs JOIN source_pages p ON p.id=cs.page_id JOIN sources s ON s.id=p.source_id WHERE cs.course_id=? AND cs.concept_id=? AND s.kind<>? ORDER BY s.name,p.page",

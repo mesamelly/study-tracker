@@ -430,9 +430,9 @@ export default function AppModal({
           {!inventory ? (
             <>
               <p>
-                Read the lecture sources to identify concepts, learning
-                objectives, prerequisites, and supported relationships. Review
-                the inventory before saving.
+                Organize the lecture sources into 6–8 main concepts, keeping
+                smaller topics and derivation steps inside those pages. Review
+                the learning objectives and relationships before saving.
               </p>
               <Button
                 primary
@@ -507,6 +507,10 @@ export default function AppModal({
           ) : (
             <>
               <h3>Review proposed concepts</h3>
+              <p className="muted">
+                Aim for 6–8 main concepts per lecture. Smaller definitions,
+                derivation steps, and examples belong inside those pages.
+              </p>
               {inventory.concepts.map((c: any, i: number) => (
                 <label className="inventory-item" key={i}>
                   <input

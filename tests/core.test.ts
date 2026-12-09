@@ -205,7 +205,7 @@ test("saved extractions reopen without AI generation, stay course scoped, and do
     })),
   );
   const fingerprint = createHash("sha256")
-    .update(JSON.stringify({ version: 2, lecture: "Lecture 1", packets }))
+    .update(JSON.stringify({ version: 3, lecture: "Lecture 1", packets }))
     .digest("hex");
   const directory = path.join(
     temp,

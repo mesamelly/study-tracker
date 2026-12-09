@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import fs from "node:fs";
-import { all, owned, safeFile } from "../lib/db";
+import { all, owned, resolveConceptId, safeFile } from "../lib/db";
 import { searchSources } from "../lib/retrieval";
 import { learningText } from "../lib/retrieval/source-text";
 import { getConcept } from "../lib/store";
@@ -111,6 +111,7 @@ server.registerTool(
     inputSchema: { conceptId: z.string().uuid() },
   },
   ({ conceptId }) => {
+    conceptId = resolveConceptId(courseId, conceptId);
     owned("concepts", courseId, conceptId);
     return result(
       all(

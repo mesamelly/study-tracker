@@ -97,6 +97,7 @@ export type Snapshot = {
   courses: Course[];
   lectures: Lecture[];
   concepts: Concept[];
+  conceptAliases?: { id: string; target_id: string }[];
   sources: Source[];
   edges: any[];
   conversations: Conversation[];

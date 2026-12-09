@@ -32,6 +32,7 @@ export const concepts = sqliteTable("concepts", {
   introduced: integer("introduced").notNull(),
   lesson: text("lesson"),
   createdAt: text("created_at").notNull(),
+  position: integer("position").notNull().default(0),
 });
 export const preferences = sqliteTable("user_preferences", {
   key: text("key").primaryKey(),
