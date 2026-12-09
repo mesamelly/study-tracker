@@ -327,7 +327,13 @@ export async function generateLesson(
     courseId,
     tutorContext(
       courseId,
-      `Write a detailed, persistent textbook lesson for ${concept.title}. Follow the tutor instructions exactly. Include intuition and motivation, math background, formal definitions with shapes, derivations with intermediate steps and assumptions, a worked numerical example, source figure interpretations, misconceptions, connections, and unanswered knowledge checks. Label supplemental examples. Use source citations in Markdown. Include original figures with ![Original slide, descriptive caption](/api/figure/PAGE_ID?course=COURSE_ID) where relevant, using actual page IDs from the context. Do not invent source content.`,
+      `Write a finished lesson for ${concept.title}, following the trusted tutor instructions. Your deliverable is only the lesson Markdown in the required response object; the application saves it. Begin teaching immediately without repeating the page title, adding a draft label, or discussing tools or persistence.
+
+Develop one coherent argument. Choose a deductive route (central claim, necessary assumptions, derivation, consequences) or an inductive route (concrete problem, a pattern or obstacle, the general principle, its justification). Decide the argument before writing. Every section must follow from a question or result in the preceding section. Use substantive headings and connected prose, and reuse a running example where useful. Do not force the lesson into a checklist of intuition, motivation, background, definitions, examples, and misconceptions. Do not add stock transitions, rhetorical slogans, repeated previews, or a redundant concluding summary.
+
+Preserve depth: introduce notation and tensor shapes when they become necessary; show intermediate derivation steps and explain their assumptions; work through concrete calculations; interpret relevant original figures; and introduce caveats or misconceptions where the reasoning exposes them. An illustrative example does not prove a general claim. Keep the scope focused on this concept and the prerequisites needed to understand it. End with a few unanswered questions that test the argument.
+
+Ground course-specific claims in the supplied sources. Label constructed examples and supplementary background. Use exact source citation links. Include original figures with ![Original slide, descriptive caption](/api/figure/PAGE_ID?course=COURSE_ID) where they help the argument, using real page IDs. Do not invent source content. Use $...$ for inline math and $$ on separate lines for display math.`,
       conceptId,
     ),
     schema,

@@ -58,6 +58,8 @@ Concept extraction is a separate AI step. Its dialog streams the current stage, 
 
 Math rendering accepts `$...$` and `\(...\)` for inline equations, plus `$$...$$` and `\[...\]` for display equations. Standalone double-dollar equations receive display layout even when written on a single line. The same renderer serves lessons, tutor replies, assessments, concept descriptions, and relationship explanations. Pipe-separated Markdown tables render with styled headers, borders, and keyboard-accessible horizontal scrolling. Vertical bars inside math are protected from being interpreted as table separators. Formatting happens during display; saved Markdown and code examples are preserved.
 
+Lessons develop a single deductive or inductive argument. They can begin with a central claim and derive its justification, or develop a concrete problem into the general principle. Notation, prerequisites, figures, calculations, and caveats enter where the argument needs them. `AGENTS.md` records this teaching preference; its coverage checklist is not a fixed lesson outline. Earlier lesson versions remain available through **Revision history**.
+
 ## Storage, backup, and export
 
 - `data/studygraph.db` is the canonical structured store. SQLite foreign keys, composite course ownership constraints, transactions, indexes, and versioned migrations protect associations.
