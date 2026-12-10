@@ -27,6 +27,7 @@ import {
 import { searchSources, validateCitations } from "@/lib/retrieval";
 import { requireLocal } from "@/lib/security";
 import { skills } from "@/lib/types";
+import { buildSlidePlan, publicSlidePlan } from "@/lib/tutor/slide-notes";
 import { planPractice } from "@/lib/assessment/adaptive";
 import {
   advancePractice,
@@ -511,6 +512,16 @@ export async function POST(request: Request) {
       }
       case "assessment":
         data = publicSession(course(), uuid.parse(p.sessionId));
+        break;
+      case "slideNotes":
+        data = publicSlidePlan(
+          buildSlidePlan(course(), uuid.parse(p.lectureId), {
+            conceptId: p.conceptId ? uuid.parse(p.conceptId) : undefined,
+            transcriptIds: p.transcriptIds
+              ? z.array(uuid).max(20).parse(p.transcriptIds)
+              : undefined,
+          }),
+        );
         break;
       case "skipPractice":
         data = skipPracticeQuestion(

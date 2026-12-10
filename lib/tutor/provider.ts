@@ -6,6 +6,7 @@ import OpenAI from "openai";
 import { z } from "zod";
 import { workspace } from "../db";
 import { streamCodex } from "./codex-stream";
+import { notesTimeoutMs } from "./timeouts";
 export type ProviderRequest = {
   courseId: string;
   conversationId?: string;
@@ -114,7 +115,7 @@ class CodexProvider implements TutorProvider {
             generate_concept_lesson: { approval_mode: "approve" },
             save_explanation: { approval_mode: "approve" },
           },
-          tool_timeout_sec: 240,
+          tool_timeout_sec: Math.ceil(notesTimeoutMs() / 1000),
           command: process.execPath,
           args: [
             "--import",
@@ -207,7 +208,7 @@ class ModelApiProvider implements TutorProvider {
       throw new Error(
         "OPENAI_API_KEY is missing. ChatGPT sign-in does not provide an API key.",
       );
-    const client = new OpenAI();
+    const client = new OpenAI({ timeout: notesTimeoutMs() });
     const stream = await client.responses.create(
       {
         model: process.env.OPENAI_MODEL || "gpt-5.1",

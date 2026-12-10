@@ -642,6 +642,140 @@ try {
   checks.push(
     "Short question-at-a-time diagnostic, uncertainty without a failed attempt, persistent position, evidence summary and solution-step tutor discussions",
   );
+  const slidePdf = path.join(root, "original-slides.pdf");
+  const pdfCreation = spawnSync(
+    process.env.STUDYGRAPH_PYTHON || "python3",
+    [
+      "-c",
+      "import fitz,sys\ndoc=fitz.open()\nfor title in ['Local derivatives','Composing a gradient','The parameter update']:\n p=doc.new_page(width=720,height=480)\n p.insert_text((50,80),title,fontsize=24)\n p.insert_text((50,140),'The chain rule combines local derivatives to compute a gradient.',fontsize=14)\ndoc.save(sys.argv[1])",
+      slidePdf,
+    ],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(pdfCreation.status, 0, pdfCreation.stderr);
+  const slideSeed = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+    import fs from 'node:fs';
+    import {id,now,run,all} from './lib/db/index.ts';
+    import {ingestBuffer} from './lib/ingest.ts';
+    import {saveLesson} from './lib/store.ts';
+    import {buildSlidePlan,streamSlideNotes} from './lib/tutor/slide-notes.ts';
+    const course=${JSON.stringify(courseId)},lecture=id(),concept=id();
+    run('INSERT INTO lectures VALUES(?,?,?,?)',lecture,course,'Lecture 2: Annotated slides',2);
+    await ingestBuffer(course,'original-slides.pdf',fs.readFileSync(${JSON.stringify(slidePdf)}),lecture);
+    const transcript=await ingestBuffer(course,'lecture-transcript.txt',Buffer.from('The chain rule combines local derivatives into a gradient. The instructor explains why a parameter update follows the gradient computation.'),lecture);
+    run('INSERT INTO concepts(id,course_id,lecture_id,title,skills,created_at) VALUES(?,?,?,?,?,?)',concept,course,lecture,'Slide-based learning','["application"]',now());
+    for(const page of all('SELECT p.id FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE s.lecture_id=? AND s.kind=?',lecture,'slides'))run('INSERT INTO concept_sources VALUES(?,?,?)',course,concept,page.id);
+    saveLesson(course,concept,'The earlier saved explanation must remain in revision history.','Original test explanation');
+    const plan=buildSlidePlan(course,lecture);
+    const transcriptPage=all('SELECT id FROM source_pages WHERE source_id=?',transcript.id)[0];
+    const sourceCitation='[Transcript](/?course='+course+'&view=sources&source='+transcript.id+'&page=1)';
+    const fixture={name:'test-only annotation seed',async *stream(request){const marker='Requested slides: ';const start=request.prompt.indexOf(marker)+marker.length;const end=request.prompt.indexOf('. Relevant transcript excerpts:',start);const pages=JSON.parse(request.prompt.slice(start,end));yield {type:'text',text:pages.map((page,i)=>'<!-- slide:'+page.pageId+' -->\\n\\nThis slide connects local derivatives to the gradient calculation on the next slide. The local factors multiply: $2 \\\\times 3=6$.\\n\\n**From the transcript:** The instructor explains how the gradient motivates a parameter update. '+sourceCitation).join('\\n\\n')};}};
+    for await(const event of streamSlideNotes(plan,undefined,fixture)){}
+    console.log(JSON.stringify({lecture,concept,transcriptId:transcript.id,pages:plan.pages.map(p=>p.id)}));
+  `,
+    ],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(slideSeed.status, 0, slideSeed.stderr);
+  const slides = JSON.parse(slideSeed.stdout);
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const slideContext = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+  });
+  const slidePage = await slideContext.newPage();
+  testPage = slidePage;
+  slidePage.on("pageerror", (error) => errors.push(error.message));
+  await slidePage.goto(
+    `${url}/?view=concept&course=${courseId}&lecture=${slides.lecture}&concept=${slides.concept}`,
+  );
+  await slidePage
+    .getByRole("tab", { name: "Slides and notes", exact: true })
+    .waitFor();
+  await slidePage
+    .getByRole("heading", {
+      name: "Original slides and annotations",
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(await slidePage.locator(".annotated-slide").count(), 3);
+  assert.deepEqual(
+    await slidePage
+      .locator(".annotated-slide img")
+      .evaluateAll((images) =>
+        images.map(
+          (image) => image.getAttribute("src").match(/figure\/([\w-]+)/)[1],
+        ),
+      ),
+    slides.pages,
+  );
+  assert.equal(await slidePage.locator(".katex-error").count(), 0);
+  await slidePage
+    .getByRole("button", { name: "Use slides only", exact: true })
+    .click();
+  await slidePage
+    .getByText("No transcript selected.", { exact: false })
+    .waitFor();
+  assert.equal(
+    await slidePage.getByText("Saved annotation", { exact: true }).count(),
+    0,
+  );
+  await slidePage
+    .getByLabel("Transcripts to include (optional)", { exact: true })
+    .selectOption([slides.transcriptId]);
+  await slidePage
+    .getByText("Saved annotation", { exact: true })
+    .first()
+    .waitFor();
+  await slidePage
+    .getByRole("button", { name: "Annotate remaining slides", exact: true })
+    .click();
+  await slidePage
+    .getByText("All selected slides are annotated.", { exact: true })
+    .waitFor();
+  const revisions = await action("revisions", {
+    courseId,
+    conceptId: slides.concept,
+  });
+  assert.equal(revisions.length, 2);
+  assert.ok(
+    revisions.some((revision) =>
+      revision.content.includes("earlier saved explanation"),
+    ),
+  );
+  for (const theme of ["light", "dark"]) {
+    await slidePage
+      .getByLabel("Appearance", { exact: true })
+      .selectOption(theme);
+    await screenshot(slidePage, "annotated-slides-" + theme);
+    await audit(slidePage, "annotated-slides-" + theme);
+  }
+  await slidePage.reload();
+  await slidePage
+    .getByText("Saved annotation", { exact: true })
+    .first()
+    .waitFor();
+  await slidePage
+    .getByRole("button", { name: "Open entire lecture", exact: true })
+    .click();
+  await slidePage
+    .getByRole("heading", {
+      name: "Lecture 2: Annotated slides: annotated slides",
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(await slidePage.locator(".annotated-slide").count(), 3);
+  await browser.close();
+  browser = null;
+  checks.push(
+    "Original PDF slides in page order, transcript selection, persistent cached annotations, source links and preserved earlier explanation in both themes",
+  );
   if (process.env.STUDYGRAPH_TEST_LIVE_LESSON === "1") {
     browser = await chromium.launch({ channel: "chrome", headless: true });
     const liveContext = await browser.newContext({

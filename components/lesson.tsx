@@ -29,12 +29,19 @@ import {
 import { GradientPlayground } from "./playground";
 import { skillLabels, type Skill } from "@/lib/types";
 import { separateLessonExercises } from "@/lib/lesson-content";
+import SlideNotes from "./slide-notes";
 export default function Lesson() {
   const { data, location, task, busy, refresh, go, ask, openModal, setNotice } =
     useSG();
   const c = data.concepts.find((x) => x.id === location.concept)!;
   const course = data.courses.find((x) => x.id === location.course)!;
   const lecture = data.lectures.find((l) => l.id === c?.lecture_id);
+  const hasSlides = data.sources.some(
+    (source) =>
+      source.kind === "slides" &&
+      source.lecture_id === c?.lecture_id &&
+      source.status === "ready",
+  );
   const [tab, setTab] = useState("Learn"),
     [selected, setSelected] = useState(""),
     [notes, setNotes] = useState<any[]>([]),
@@ -62,13 +69,13 @@ export default function Lesson() {
     };
   }, [c?.id]);
   useEffect(() => {
-    setTab("Learn");
+    setTab(hasSlides ? "Slides and notes" : "Learn");
     setSelected("");
     setEdit(false);
     setNote("");
     if (c)
       api("notes", { courseId: course.id, conceptId: c.id }).then(setNotes);
-  }, [c?.id]);
+  }, [c?.id, hasSlides]);
   if (!c)
     return (
       <Empty title="Concept not found">
@@ -170,6 +177,7 @@ export default function Lesson() {
       c.lesson ? "Writing a new lesson revision" : "Writing your lesson",
     );
   const tabs = [
+    ...(hasSlides ? ["Slides and notes"] : []),
     "Learn",
     "Practice",
     "Evidence",
@@ -263,7 +271,7 @@ export default function Lesson() {
             }}
             onClick={() => setTab(t)}
           >
-            {t}
+            {t === "Learn" && hasSlides ? "Saved explanation" : t}
           </button>
         ))}
       </div>
@@ -299,6 +307,20 @@ export default function Lesson() {
             </Button>
             <Button onClick={() => setSelected("")}>Dismiss</Button>
           </div>
+        )}
+        {tab === "Slides and notes" && (
+          <>
+            <SlideNotes lectureId={c.lecture_id} conceptId={c.id} />
+            <SectionHeaderBlock>Find your starting point</SectionHeaderBlock>
+            <p>
+              Check your understanding with three short diagnostic questions.
+            </p>
+            <Button primary disabled={!!busy} onClick={startDiagnostic}>
+              {activeDiagnostic
+                ? "Resume short diagnostic"
+                : "Start short diagnostic"}
+            </Button>
+          </>
         )}
         {tab === "Learn" && (
           <>

@@ -93,7 +93,28 @@ export async function writeLesson(
   onEvent: (event: LessonEvent & { elapsedSeconds: number }) => void,
   signal: AbortSignal,
 ) {
-  const response = await fetch("/api/lesson", {
+  return streamNotes("/api/lesson", payload, onEvent, signal);
+}
+export async function writeSlideNotes(
+  payload: {
+    courseId: string;
+    lectureId: string;
+    conceptId?: string;
+    transcriptIds?: string[];
+    force?: boolean;
+  },
+  onEvent: (event: any) => void,
+  signal: AbortSignal,
+) {
+  return streamNotes("/api/lecture-notes", payload, onEvent, signal);
+}
+async function streamNotes(
+  endpoint: string,
+  payload: unknown,
+  onEvent: (event: any) => void,
+  signal: AbortSignal,
+) {
+  const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),

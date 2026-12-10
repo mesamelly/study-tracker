@@ -5,6 +5,7 @@ import { streamLesson } from "@/lib/tutor/generation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 1800;
 
 export async function POST(request: Request) {
   try {
@@ -55,7 +56,7 @@ export async function POST(request: Request) {
           send({
             type: "error",
             error: abort.signal.aborted
-              ? "Generation stopped. The partial draft has not been saved as a lesson."
+              ? "Generation stopped. Completed slide annotations are saved for reuse; your previous saved explanation is unchanged."
               : error instanceof Error
                 ? error.message
                 : String(error),

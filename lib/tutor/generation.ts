@@ -8,6 +8,12 @@ import { sourceContext, tutorContext, validateCitations } from "../retrieval";
 import { structured, provider, type TutorProvider } from "./provider";
 import { saveLesson } from "../store";
 import { inventoryBatches, learningText } from "../retrieval/source-text";
+import { notesTimeoutMs } from "./timeouts";
+import {
+  buildSlidePlan,
+  composeSlideNotes,
+  streamSlideNotes,
+} from "./slide-notes";
 export const edgeTypes = [
   "Prerequisite of",
   "Special case of",
@@ -441,7 +447,7 @@ export async function* streamLesson(
       "This concept already has a lesson being written. Stop it before starting another.",
     );
   lessonRuns.add(key);
-  const timeout = AbortSignal.timeout(240000);
+  const timeout = AbortSignal.timeout(notesTimeoutMs());
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const latestRevision = () =>
     one(
@@ -458,32 +464,52 @@ export async function* streamLesson(
       type: "status",
       text: "Preparing the lesson from your course sources…",
     };
-    const prompt = tutorContext(
-      courseId,
-      `Write a finished lesson for ${concept.title}, following the trusted tutor instructions. Return the lesson as plain Markdown, without a JSON wrapper or an enclosing Markdown code fence; the application saves it. Begin teaching immediately without repeating the page title, adding a draft label, or discussing tools or persistence.
+    const slidePlan = buildSlidePlan(courseId, concept.lecture_id, {
+      conceptId,
+    });
+    if (slidePlan.pages.length) {
+      const contents = new Map<string, string>();
+      for (const page of slidePlan.pages)
+        if (slidePlan.annotations[page.id])
+          contents.set(page.id, slidePlan.annotations[page.id].content);
+      for await (const event of streamSlideNotes(slidePlan, combined, engine)) {
+        combined.throwIfAborted();
+        if (event.type === "status") yield { type: "status", text: event.text };
+        if (event.type === "annotation") {
+          contents.set(event.pageId, event.markdown);
+          markdown = composeSlideNotes(slidePlan, contents);
+          yield { type: "draft", markdown };
+        }
+        if (event.type === "done") markdown = event.markdown;
+      }
+    } else {
+      const prompt = tutorContext(
+        courseId,
+        `Write a finished lesson for ${concept.title}, following the trusted tutor instructions. Return the lesson as plain Markdown, without a JSON wrapper or an enclosing Markdown code fence; the application saves it. Begin teaching immediately without repeating the page title, adding a draft label, or discussing tools or persistence.
 
 Develop one coherent argument. Choose a deductive route (central claim, necessary assumptions, derivation, consequences) or an inductive route (concrete problem, a pattern or obstacle, the general principle, its justification). Decide the argument before writing. Every section must follow from a question or result in the preceding section. Use substantive headings and connected prose, and reuse a running example where useful. Do not force the lesson into a checklist of intuition, motivation, background, definitions, examples, and misconceptions. Do not add stock transitions, rhetorical slogans, repeated previews, or a redundant concluding summary.
 
 Preserve depth: introduce notation and tensor shapes when they become necessary; show intermediate derivation steps and explain their assumptions; work through concrete calculations; interpret relevant original figures; and introduce caveats or misconceptions where the reasoning exposes them. An illustrative example does not prove a general claim. Keep the scope focused on this concept and the prerequisites needed to understand it. Cover the subtopics listed in its description within that single argument; do not turn them into disconnected miniature lessons. The application supplies a short interactive diagnostic after the lesson. Do not append written practice questions, proof exercises, or an answer key.
 
 Ground course-specific claims in the supplied sources. Label constructed examples and supplementary background. Use exact source citation links. Include original figures with ![Original slide, descriptive caption](/api/figure/PAGE_ID?course=COURSE_ID) where they help the argument, using real page IDs. Do not invent source content. Use $...$ for inline math and $$ on separate lines for display math.`,
-      conceptId,
-    );
-    for await (const event of engine.stream({
-      courseId,
-      prompt,
-      signal: combined,
-      incremental: true,
-      readOnlyTools: true,
-    })) {
-      combined.throwIfAborted();
-      if (event.type === "status") yield event;
-      if (event.type === "text") {
-        markdown = event.text;
-        // Forward real provider output at a readable rendering cadence.
-        if (!lastSentAt || Date.now() - lastSentAt >= 150) {
-          lastSentAt = Date.now();
-          yield { type: "draft", markdown };
+        conceptId,
+      );
+      for await (const event of engine.stream({
+        courseId,
+        prompt,
+        signal: combined,
+        incremental: true,
+        readOnlyTools: true,
+      })) {
+        combined.throwIfAborted();
+        if (event.type === "status") yield event;
+        if (event.type === "text") {
+          markdown = event.text;
+          // Forward real provider output at a readable rendering cadence.
+          if (!lastSentAt || Date.now() - lastSentAt >= 150) {
+            lastSentAt = Date.now();
+            yield { type: "draft", markdown };
+          }
         }
       }
     }
@@ -523,7 +549,7 @@ Ground course-specific claims in the supplied sources. Label constructed example
   } catch (error) {
     if (timeout.aborted && !signal?.aborted)
       throw new Error(
-        "Lesson generation exceeded four minutes. Your saved lesson is unchanged.",
+        `Notes generation reached its ${notesTimeoutMs() / 60000}-minute limit. Completed slide annotations are saved; generate again to resume. Your saved lesson is unchanged.`,
       );
     throw error;
   } finally {

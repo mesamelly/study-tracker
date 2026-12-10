@@ -1931,3 +1931,32 @@ button.primary:hover:not(:disabled) {
 .source-figure > .caption {
   display: block;
 }
+
+.slide-notes-controls {
+  margin: 20px 0 28px;
+}
+.slide-notes-controls select[multiple] {
+  min-height: 110px;
+  max-height: 220px;
+}
+.annotated-slide {
+  margin: 32px 0 44px;
+  scroll-margin-top: 20px;
+}
+.annotated-slide figure {
+  margin: 16px 0;
+}
+.annotated-slide figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--sg-border);
+}
+.annotated-slide figcaption {
+  margin-top: 8px;
+  font-size: .8rem;
+  color: var(--sg-muted);
+}
+.slide-annotation {
+  margin-top: 16px;
+}

@@ -36,6 +36,8 @@ Organize each full lecture into about 6–8 substantial study concepts, in a log
 
 Build each lesson around one coherent line of reasoning. Choose the route that makes the concept easiest to understand:
 
+For lecture notes, use the original slides in their original order as the structure. Display the actual slide, then annotate it with relevant transcript explanations and clearly labeled supplementary background or small calculations. Explain the specific relationship to the preceding slide, the concept as a whole, and the question or result that motivates the next slide. Keep the lecturer’s sequence rather than replacing it with a new textbook chapter or a different running example. Usually a few short paragraphs per substantive slide are enough; expand a mathematical step only where needed. Do not skip repeated or animation slides. Identify what changes between them. Mark transcript remarks as such with citations, and never attribute material to an absent or unselected transcript. Label extra mathematical background and examples “Supplementary.” The original slides remain the source of truth. Existing generated explanations and their revision history must remain available.
+
 - **Deductive:** State the central claim or conclusion early, establish the assumptions, and derive why the claim follows. Use an example to test its meaning and explain where the argument stops applying.
 - **Inductive:** Begin with a concrete problem, example, or failed approach. Develop it far enough to reveal the underlying issue, then formulate and justify the general principle. An example can motivate a mathematical claim; it does not prove the claim on its own.
 

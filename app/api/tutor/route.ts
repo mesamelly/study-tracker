@@ -4,6 +4,7 @@ import { provider } from "@/lib/tutor/provider";
 import { tutorContext, validateCitations } from "@/lib/retrieval";
 import { requireLocal } from "@/lib/security";
 import { assessmentDiscussionContext } from "@/lib/assessment/interactions";
+import { notesTimeoutMs } from "@/lib/tutor/timeouts";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const active = new Set<string>();
@@ -69,7 +70,7 @@ export async function POST(request: Request) {
     })();
     const encoder = new TextEncoder();
     const abort = new AbortController();
-    const timeout = setTimeout(() => abort.abort(), 240000);
+    const timeout = setTimeout(() => abort.abort(), notesTimeoutMs());
     request.signal.addEventListener("abort", () => abort.abort());
     const stream = new ReadableStream({
       async start(controller) {

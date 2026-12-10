@@ -52,6 +52,7 @@ import {
   dateLabel,
 } from "./shared";
 import Lesson from "./lesson";
+import SlideNotes from "./slide-notes";
 import Tutor from "./tutor";
 import Sources from "./sources";
 import Practice from "./practice";
@@ -958,6 +959,8 @@ export default function StudyApp() {
                   </Empty>
                 ) : location.view === "concept" ? (
                   <Lesson />
+                ) : location.view === "lecture-notes" ? (
+                  <SlideNotes lectureId={location.lecture} />
                 ) : location.view === "sources" ? (
                   <Sources />
                 ) : location.view === "practice" ? (
@@ -1069,6 +1072,16 @@ export default function StudyApp() {
                     </div>
                     {activeLecture ? (
                       <>
+                        <div className="actions">
+                          <Button
+                            primary
+                            onClick={() =>
+                              go({ view: "lecture-notes", concept: undefined })
+                            }
+                          >
+                            Open annotated slides
+                          </Button>
+                        </div>
                         <SectionHeaderBlock>Concepts</SectionHeaderBlock>
                         {data.concepts
                           .filter((c) => c.lecture_id === activeLecture.id)

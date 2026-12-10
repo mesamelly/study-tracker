@@ -265,6 +265,7 @@ export function exportCourse(courseId: string) {
     "concept_edges",
     "concept_revisions",
     "concept_aliases",
+    "slide_annotations",
     "conversations",
     "messages",
     "notes",
