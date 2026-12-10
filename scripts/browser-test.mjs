@@ -489,6 +489,159 @@ try {
   checks.push(
     "Full server restart preserves sources, lesson, notes, attempts and conversations",
   );
+  // Seed test-only questions; exercise actual grading, navigation and discussions.
+  const diagnosticSeed = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+    import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';
+    import {planPractice} from './lib/assessment/adaptive.ts';
+    const course=${JSON.stringify(courseId)}, concept=${JSON.stringify(concept.id)};
+    const plan=planPractice(course,[concept],3);
+    plan.targets=Array.from({length:3},()=>({...plan.targets[0],skill:'application'}));
+    const questionIds=Array.from({length:3},(_,i)=>saveQuestion(course,{prompt:'For local derivative values 2 and 3, what is their product? Check '+(i+1)+'.',conceptIds:[concept],format:i===1?'numerical':'single_select',difficulty:'easy',family:'short-browser-'+i,options:i===1?[]:['6','5','1'],solution:'Multiply the local derivatives: 2 times 3 equals 6.',rubric:[{id:'core',description:'Compute the local derivative product',points:1,conceptId:concept,skill:'application'}],hints:['Multiply the local factors.'],citations:[${JSON.stringify(`[Source](/?course=${courseId}&view=sources&source=${sourceId}&page=1)`)}],numericAnswer:i===1?6:null,tolerance:i===1?0:null,unit:null,correctOptions:i===1?[]:[0],focus:'Local derivative products',expectedResponse:i===1?'one_value':'choice'}));
+    console.log(JSON.stringify({id:createAssessment(course,questionIds,'learning',undefined,plan),questionIds}));
+  `,
+    ],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(diagnosticSeed.status, 0, diagnosticSeed.stderr);
+  const diagnostic = JSON.parse(diagnosticSeed.stdout);
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const diagnosticContext = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+  });
+  const diagnosticPage = await diagnosticContext.newPage();
+  testPage = diagnosticPage;
+  diagnosticPage.on("pageerror", (error) => errors.push(error.message));
+  await diagnosticPage.goto(
+    `${url}/?view=practice&course=${courseId}&concept=${concept.id}&session=${diagnostic.id}`,
+  );
+  await diagnosticPage
+    .getByRole("heading", { name: "Short diagnostic", exact: true })
+    .waitFor();
+  assert.equal(await diagnosticPage.locator("article.question").count(), 1);
+  assert.equal(
+    await diagnosticPage
+      .getByText("Reference solution", { exact: true })
+      .count(),
+    0,
+  );
+  await diagnosticPage.getByRole("radio", { name: "5", exact: true }).check();
+  await diagnosticPage
+    .getByRole("button", { name: "Submit answer", exact: true })
+    .click();
+  await diagnosticPage
+    .getByRole("button", { name: "Ask about this solution", exact: true })
+    .waitFor();
+  await diagnosticPage
+    .getByRole("button", { name: "Ask about this solution", exact: true })
+    .click();
+  await diagnosticPage.getByLabel("Ask your tutor", { exact: true }).waitFor();
+  await diagnosticPage.waitForFunction(() =>
+    document
+      .querySelector("#tutor-draft")
+      ?.value.includes("Please explain the solution"),
+  );
+  const solutionThread = new URL(diagnosticPage.url()).searchParams.get(
+    "thread",
+  );
+  assert.ok(solutionThread);
+  await diagnosticPage.locator(".solution-content").evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    element.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  await diagnosticPage
+    .getByRole("button", { name: "Ask about selected step", exact: true })
+    .click();
+  await diagnosticPage.waitForFunction(() =>
+    document
+      .querySelector("#tutor-draft")
+      ?.value.includes("Help me understand this step"),
+  );
+  assert.equal(
+    new URL(diagnosticPage.url()).searchParams.get("thread"),
+    solutionThread,
+  );
+  await diagnosticPage
+    .getByRole("button", { name: "Next question", exact: true })
+    .click();
+  await diagnosticPage
+    .getByRole("heading", { name: "Question 2", exact: true })
+    .waitFor();
+  assert.equal(
+    await diagnosticPage
+      .getByLabel("Your answer", { exact: true })
+      .getAttribute("rows"),
+    "2",
+  );
+  await diagnosticPage
+    .getByRole("button", { name: "I’m not sure", exact: true })
+    .click();
+  await diagnosticPage
+    .getByText("Saved as uncertainty, without an incorrect attempt.", {
+      exact: false,
+    })
+    .waitFor();
+  await diagnosticPage
+    .getByRole("button", { name: "Next question", exact: true })
+    .click();
+  await diagnosticPage
+    .getByRole("heading", { name: "Question 3", exact: true })
+    .waitFor();
+  await diagnosticPage.reload();
+  await diagnosticPage
+    .getByRole("heading", { name: "Question 3", exact: true })
+    .waitFor();
+  await diagnosticPage.getByRole("radio", { name: "6", exact: true }).check();
+  await diagnosticPage
+    .getByRole("button", { name: "Submit answer", exact: true })
+    .click();
+  await diagnosticPage
+    .getByRole("button", { name: "See my practice summary", exact: true })
+    .click();
+  await diagnosticPage
+    .getByRole("heading", { name: "What your answers suggest", exact: true })
+    .waitFor();
+  await diagnosticPage
+    .getByRole("button", { name: "Practise what needs work", exact: true })
+    .waitFor();
+  await diagnosticPage
+    .getByLabel("Appearance", { exact: true })
+    .selectOption("light");
+  await screenshot(diagnosticPage, "short-practice-summary-light");
+  await audit(diagnosticPage, "short-practice-summary-light");
+  await diagnosticPage
+    .getByLabel("Appearance", { exact: true })
+    .selectOption("dark");
+  await screenshot(diagnosticPage, "short-practice-summary-dark");
+  await audit(diagnosticPage, "short-practice-summary-dark");
+  const diagnosticRestored = await action("assessment", {
+    courseId,
+    sessionId: diagnostic.id,
+  });
+  assert.equal(diagnosticRestored.questions[1].unsure, true);
+  assert.equal(diagnosticRestored.questions[1].submitted, false);
+  assert.equal(diagnosticRestored.practiceState.index, 2);
+  const sameThread = await action("discussSolution", {
+    courseId,
+    sessionId: diagnostic.id,
+    questionId: diagnostic.questionIds[0],
+  });
+  assert.equal(sameThread.id, solutionThread);
+  await browser.close();
+  browser = null;
+  checks.push(
+    "Short question-at-a-time diagnostic, uncertainty without a failed attempt, persistent position, evidence summary and solution-step tutor discussions",
+  );
   if (process.env.STUDYGRAPH_TEST_LIVE_LESSON === "1") {
     browser = await chromium.launch({ channel: "chrome", headless: true });
     const liveContext = await browser.newContext({

@@ -31,7 +31,7 @@ export default function Tutor({
   onCollapse: () => void;
   onExpand: () => void;
   expanded: boolean;
-  queuedAsk: string;
+  queuedAsk: { text: string; threadId?: string } | null;
   clearAsk: () => void;
 }) {
   const { data, location, go, refresh, setNotice, task } = useSG();
@@ -97,12 +97,12 @@ export default function Tutor({
   }, [thread]);
   useEffect(() => () => abort.current?.abort(), []);
   useEffect(() => {
-    if (queuedAsk) {
-      setDraft(queuedAsk);
-      latestDraft.current = queuedAsk;
+    if (queuedAsk && (!queuedAsk.threadId || queuedAsk.threadId === thread)) {
+      setDraft(queuedAsk.text);
+      latestDraft.current = queuedAsk.text;
       clearAsk();
     }
-  }, [queuedAsk]);
+  }, [queuedAsk, thread]);
   useEffect(() => {
     if (nearBottom)
       list.current?.scrollTo({
@@ -264,6 +264,9 @@ export default function Tutor({
         <span>
           {course?.code} {course?.semester}
         </span>
+        {selectedThread?.kind === "assessment" && (
+          <span>Solution discussion saved with this question</span>
+        )}
       </div>
       <div className="thread-controls">
         <label className="sr-only" htmlFor="thread-select">
@@ -275,6 +278,7 @@ export default function Tutor({
           value={thread || ""}
           onChange={(e) => {
             setThread(e.target.value || undefined);
+            go({ thread: e.target.value || undefined });
             setPendingNew(false);
           }}
         >

@@ -28,6 +28,7 @@ import {
 } from "./shared";
 import { GradientPlayground } from "./playground";
 import { skillLabels, type Skill } from "@/lib/types";
+import { separateLessonExercises } from "@/lib/lesson-content";
 export default function Lesson() {
   const { data, location, task, busy, refresh, go, ask, openModal, setNotice } =
     useSG();
@@ -78,6 +79,30 @@ export default function Lesson() {
     (e) => e.from_id === c.id || e.to_id === c.id,
   );
   const bookmarks = data.preferences.bookmarks || [];
+  const lessonParts = separateLessonExercises(c.lesson || "");
+  const activeDiagnostic = data.sessions.find((session) => {
+    if (session.status !== "active" || session.practice_kind !== "diagnostic")
+      return false;
+    const scope = JSON.parse(session.practice_plan || "{}").scope || [];
+    return scope.length === 1 && scope[0] === c.id;
+  });
+  const startDiagnostic = () =>
+    task(async () => {
+      if (activeDiagnostic) {
+        go({ view: "practice", concept: c.id, session: activeDiagnostic.id });
+        return;
+      }
+      const result = await api("generateAssessment", {
+        courseId: course.id,
+        conceptIds: [c.id],
+        kind: "diagnostic",
+        mode: "learning",
+        count: 3,
+        difficulty: "auto",
+      });
+      await refresh();
+      go({ view: "practice", concept: c.id, session: result.id });
+    }, "Preparing three short diagnostic questions");
   const saveNote = () =>
     task(async () => {
       await api("saveNote", {
@@ -361,7 +386,17 @@ export default function Lesson() {
                 Your original materials stay available in Sources.
               </Empty>
             ) : (
-              <Markdown>{c.lesson}</Markdown>
+              <>
+                <Markdown>{lessonParts.body}</Markdown>
+                {lessonParts.exercises && (
+                  <details>
+                    <summary>
+                      Written exercises from this lesson revision
+                    </summary>
+                    <Markdown>{lessonParts.exercises}</Markdown>
+                  </details>
+                )}
+              </>
             )}
             <div className="actions wrap">
               <Button
@@ -447,13 +482,16 @@ export default function Lesson() {
                 </div>
               </>
             )}
-            <SectionHeaderBlock>Practice to make it stick</SectionHeaderBlock>
+            <SectionHeaderBlock>Find your starting point</SectionHeaderBlock>
             <p>
-              Reading introduces the idea. Your own answers provide evidence of
-              understanding.
+              Start with three short checks, one at a time. Choose an option,
+              enter one value, or write a sentence. Your answers guide the next
+              set.
             </p>
-            <Button onClick={() => go({ view: "practice", concept: c.id })}>
-              Practice this concept
+            <Button primary disabled={!!busy} onClick={startDiagnostic}>
+              {activeDiagnostic
+                ? "Resume short diagnostic"
+                : "Start short diagnostic"}
             </Button>
           </>
         )}
@@ -461,16 +499,15 @@ export default function Lesson() {
           <Empty
             title="Test your understanding"
             action={
-              <Button
-                primary
-                onClick={() => go({ view: "practice", concept: c.id })}
-              >
-                Start targeted practice
+              <Button primary disabled={!!busy} onClick={startDiagnostic}>
+                {activeDiagnostic
+                  ? "Resume short diagnostic"
+                  : "Start short diagnostic"}
               </Button>
             }
           >
-            Generate fresh questions that assess reasoning, calculations, and
-            transfer.
+            Begin with short foundation checks. Then practise the specific gaps
+            your answers suggest and ask the tutor about any solution step.
           </Empty>
         )}
         {tab === "Evidence" && (

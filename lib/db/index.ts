@@ -18,21 +18,27 @@ sqlite.pragma("busy_timeout = 5000");
 sqlite.exec(
   fs.readFileSync(path.join(process.cwd(), "lib/db/migration.sql"), "utf8"),
 );
-if (!sqlite.prepare("SELECT version FROM migrations WHERE version=2").get()) {
-  sqlite.exec(
-    fs.readFileSync(
-      path.join(process.cwd(), "lib/db/002_misconception_ownership.sql"),
-      "utf8",
-    ),
-  );
-}
-if (!sqlite.prepare("SELECT version FROM migrations WHERE version=3").get()) {
-  sqlite.exec(
-    fs.readFileSync(
-      path.join(process.cwd(), "lib/db/003_concept_consolidation.sql"),
-      "utf8",
-    ),
-  );
+for (const [version, filename] of [
+  [2, "002_misconception_ownership.sql"],
+  [3, "003_concept_consolidation.sql"],
+  [4, "004_short_practice.sql"],
+] as const) {
+  // Next.js imports routes in parallel processes. Check under the write lock,
+  // so a waiting process sees the migration committed by the first worker.
+  sqlite
+    .transaction(() => {
+      if (
+        !sqlite
+          .prepare("SELECT version FROM migrations WHERE version=?")
+          .get(version)
+      ) {
+        const sql = fs
+          .readFileSync(path.join(process.cwd(), "lib/db", filename), "utf8")
+          .replace(/^\s*(?:BEGIN IMMEDIATE|COMMIT);\s*$/gm, "");
+        sqlite.exec(sql);
+      }
+    })
+    .immediate();
 }
 export const db = drizzle(sqlite, { schema });
 export type Row = Record<string, any>;

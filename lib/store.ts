@@ -153,7 +153,7 @@ export function snapshot(courseId?: string) {
       : [],
     conversations: courseId
       ? all(
-          "SELECT id,title,concept_id,lecture_id,updated_at FROM conversations WHERE course_id=? ORDER BY updated_at DESC",
+          "SELECT id,title,concept_id,lecture_id,kind,updated_at FROM conversations WHERE course_id=? ORDER BY updated_at DESC",
           courseId,
         )
       : [],
@@ -271,6 +271,7 @@ export function exportCourse(courseId: string) {
     "questions",
     "question_concepts",
     "assessment_sessions",
+    "assessment_discussions",
     "attempts",
     "assessment_evidence",
     "grading_reviews",

@@ -95,7 +95,10 @@ export default function StudyApp() {
     [expandedChat, setExpandedChat] = useState(false),
     [expansion, setExpansion] = useState<Record<string, boolean>>({}),
     [treeSearch, setTreeSearch] = useState(""),
-    [queuedAsk, setQueuedAsk] = useState(""),
+    [queuedAsk, setQueuedAsk] = useState<{
+      text: string;
+      threadId?: string;
+    } | null>(null),
     [archived, setArchived] = useState(false),
     [courseMenu, setCourseMenu] = useState<string | null>(null),
     [trees, setTrees] = useState<
@@ -300,9 +303,9 @@ export default function StudyApp() {
   const openModal = (kind: string, entity?: any) => setModal({ kind, entity });
   const toggle = (key: string) =>
     setExpansion((s) => ({ ...s, [key]: !s[key] }));
-  const ask = (text: string) => {
+  const ask = (text: string, threadId?: string) => {
     setRight(true);
-    setQueuedAsk(text);
+    setQueuedAsk({ text, threadId });
   };
   async function download(format: "json" | "markdown") {
     const result = await api("export", { courseId: course?.id, format });
@@ -1289,7 +1292,7 @@ export default function StudyApp() {
                 onExpand={() => setExpandedChat(!expandedChat)}
                 expanded={expandedChat}
                 queuedAsk={queuedAsk}
-                clearAsk={() => setQueuedAsk("")}
+                clearAsk={() => setQueuedAsk(null)}
               />
             ) : (
               <aside className="tutor-rail">

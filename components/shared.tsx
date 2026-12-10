@@ -151,7 +151,7 @@ export type StudyContext = {
   task: <T>(fn: () => Promise<T>, message?: string) => Promise<T | undefined>;
   busy: string;
   setNotice: (s: string) => void;
-  ask: (text: string) => void;
+  ask: (text: string, threadId?: string) => void;
   openModal: (kind: string, entity?: any) => void;
 };
 export const SGContext = createContext<StudyContext>(null!);

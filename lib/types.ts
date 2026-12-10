@@ -92,6 +92,7 @@ export type Conversation = {
   concept_id: string | null;
   lecture_id: string | null;
   updated_at: string;
+  kind?: string;
 };
 export type Snapshot = {
   courses: Course[];

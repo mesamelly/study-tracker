@@ -27,6 +27,12 @@ import {
 import { searchSources, validateCitations } from "@/lib/retrieval";
 import { requireLocal } from "@/lib/security";
 import { skills } from "@/lib/types";
+import { planPractice } from "@/lib/assessment/adaptive";
+import {
+  advancePractice,
+  openAssessmentDiscussion,
+  skipPracticeQuestion,
+} from "@/lib/assessment/interactions";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const uuid = z.string().uuid();
@@ -450,31 +456,82 @@ export async function POST(request: Request) {
       }
       case "generateAssessment": {
         const c = course();
+        const mode = z.enum(["learning", "exam"]).parse(p.mode || "learning");
+        const kind =
+          mode === "exam"
+            ? "exam"
+            : z.enum(["diagnostic", "targeted"]).parse(p.kind || "diagnostic");
+        let scope = z.array(uuid).min(1).max(100).parse(p.conceptIds);
+        if (p.parentSessionId) {
+          const parent = owned(
+            "assessment_sessions",
+            c,
+            uuid.parse(p.parentSessionId),
+          );
+          if (parent.status !== "completed")
+            throw new Error(
+              "Complete your current practice before starting a fresh set.",
+            );
+          const saved = JSON.parse(parent.practice_plan);
+          if (saved.scope?.length) scope = saved.scope;
+        }
+        const count = z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .parse(p.count ?? 3);
+        const plan = planPractice(
+          c,
+          scope,
+          count,
+          kind,
+          z.enum(["auto", "easier", "harder"]).parse(p.difficulty || "auto"),
+          p.parentSessionId,
+        );
         const qids = await generateQuestions(
           c,
-          z.array(uuid).min(1).max(100).parse(p.conceptIds),
-          z
-            .number()
-            .int()
-            .min(1)
-            .max(12)
-            .parse(p.count || 3),
+          scope,
+          count,
           request.signal,
+          plan,
         );
         data = {
           id: createAssessment(
             c,
             qids,
-            z.enum(["learning", "exam"]).parse(p.mode || "learning"),
+            mode,
             p.minutes
               ? z.number().positive().max(600).parse(p.minutes)
               : undefined,
+            plan,
           ),
         };
         break;
       }
       case "assessment":
         data = publicSession(course(), uuid.parse(p.sessionId));
+        break;
+      case "skipPractice":
+        data = skipPracticeQuestion(
+          course(),
+          uuid.parse(p.sessionId),
+          uuid.parse(p.questionId),
+        );
+        break;
+      case "advancePractice":
+        data = advancePractice(course(), uuid.parse(p.sessionId));
+        break;
+      case "discussSolution":
+        data = openAssessmentDiscussion(
+          course(),
+          uuid.parse(p.sessionId),
+          uuid.parse(p.questionId),
+          z
+            .string()
+            .max(5000)
+            .parse(p.selection || ""),
+        );
         break;
       case "reuseQuestion":
         data = { id: createAssessment(course(), [uuid.parse(p.questionId)]) };
@@ -500,6 +557,22 @@ export async function POST(request: Request) {
           JSON.stringify(responses),
           s.id,
         );
+        if (p.confidence) {
+          const confidence = z
+            .record(uuid, z.number().int().min(1).max(3))
+            .parse(p.confidence);
+          if (
+            Object.keys(confidence).some(
+              (key) => !JSON.parse(s.question_ids).includes(key),
+            )
+          )
+            throw new Error("Invalid confidence question");
+          run(
+            "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
+            JSON.stringify({ ...JSON.parse(s.practice_state), confidence }),
+            s.id,
+          );
+        }
         data = true;
         break;
       }
@@ -521,7 +594,7 @@ export async function POST(request: Request) {
           s.id,
           uuid.parse(p.questionId),
           z.string().trim().min(1).max(100000).parse(p.answer),
-          p.confidence,
+          z.number().int().min(1).max(3).optional().parse(p.confidence),
           request.signal,
         );
         break;
@@ -534,6 +607,7 @@ export async function POST(request: Request) {
           break;
         }
         const answers = JSON.parse(s.responses);
+        const practiceState = JSON.parse(s.practice_state);
         for (const qid of JSON.parse(s.question_ids))
           if (
             !one(
@@ -542,6 +616,7 @@ export async function POST(request: Request) {
               qid,
             )
           ) {
+            if (practiceState.unsure?.[qid]) continue;
             if (!answers[qid]?.trim())
               throw new Error(
                 "Answer every question before completing the assessment",
@@ -551,7 +626,7 @@ export async function POST(request: Request) {
               s.id,
               qid,
               answers[qid],
-              undefined,
+              practiceState.confidence?.[qid],
               request.signal,
             );
           }
