@@ -1944,7 +1944,8 @@ button.primary:hover:not(:disabled) {
   scroll-margin-top: 20px;
 }
 .annotated-slide figure {
-  margin: 16px 0;
+  width: 60%;
+  margin: 16px auto;
 }
 .annotated-slide figure img {
   display: block;
