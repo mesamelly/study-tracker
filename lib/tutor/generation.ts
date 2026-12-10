@@ -55,7 +55,7 @@ export const lectureInventorySchema = inventorySchema.extend({
   concepts: inventorySchema.shape.concepts.max(8),
 });
 export const conceptGroupingPolicy =
-  "Organize a full lecture into 6–8 coherent, teachable concepts in a logical learning sequence, with at most 8. A short source may need fewer. Each concept should answer a substantial question or develop one connected argument. Keep definitions, intermediate derivation steps, individual layer gradients, examples and caveats as subtopics within those concepts, rather than separate navigation nodes. Preserve every substantive topic in the descriptions and learning objectives. Avoid unrelated miscellaneous buckets and an overloaded catch-all concept. Use concise descriptions and 2–4 focused objectives per concept.";
+  "Organize a full lecture into 6–8 coherent assessment topics in a logical learning sequence, with at most 8. These are internal coverage tags for adaptive practice and progress, not separate reading pages; official notes follow the lecture slides. A short source may need fewer. Each concept should answer a substantial question or develop one connected argument. Keep definitions, intermediate derivation steps, individual layer gradients, examples and caveats as subtopics within those concepts, rather than separate navigation nodes. Preserve every substantive topic in the descriptions and learning objectives. Avoid unrelated miscellaneous buckets and an overloaded catch-all concept. Use concise descriptions and 2–4 focused objectives per concept.";
 
 export function regroupInventory(
   candidates: Inventory,

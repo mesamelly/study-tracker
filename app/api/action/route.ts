@@ -29,6 +29,7 @@ import { requireLocal } from "@/lib/security";
 import { skills } from "@/lib/types";
 import { buildSlidePlan, publicSlidePlan } from "@/lib/tutor/slide-notes";
 import { planPractice } from "@/lib/assessment/adaptive";
+import { lecturePracticeScope } from "@/lib/assessment/lecture-scope";
 import {
   advancePractice,
   openAssessmentDiscussion,
@@ -155,7 +156,7 @@ export async function POST(request: Request) {
       case "preference": {
         const key = z.string().max(200).parse(p.key);
         if (
-          !/^(layout|navigation|theme|bookmarks|recent|draft:|masteryConfig:|graph:)/.test(
+          !/^(layout|navigation|theme|bookmarks|lectureBookmarks:|recent|draft:|masteryConfig:|graph:)/.test(
             key,
           )
         )
@@ -391,6 +392,11 @@ export async function POST(request: Request) {
         const c = course();
         data = {
           sources: searchSources(c, query),
+          lectures: all(
+            "SELECT id,title FROM lectures WHERE course_id=? AND title LIKE ? ORDER BY position",
+            c,
+            `%${query}%`,
+          ),
           concepts: all(
             "SELECT id,title,lecture_id FROM concepts WHERE course_id=? AND (title LIKE ? OR description LIKE ?)",
             c,
@@ -462,7 +468,21 @@ export async function POST(request: Request) {
           mode === "exam"
             ? "exam"
             : z.enum(["diagnostic", "targeted"]).parse(p.kind || "diagnostic");
-        let scope = z.array(uuid).min(1).max(100).parse(p.conceptIds);
+        const count = z
+          .number()
+          .int()
+          .min(1)
+          .max(5)
+          .parse(p.count ?? 3);
+        const difficulty = z
+          .enum(["auto", "easier", "harder"])
+          .parse(p.difficulty || "auto");
+        const minutes = p.minutes
+          ? z.number().positive().max(600).parse(p.minutes)
+          : undefined;
+        let lectureId = p.lectureId ? uuid.parse(p.lectureId) : undefined;
+        let scope: string[] = [];
+        if (lectureId) owned("lectures", c, lectureId);
         if (p.parentSessionId) {
           const parent = owned(
             "assessment_sessions",
@@ -475,21 +495,21 @@ export async function POST(request: Request) {
             );
           const saved = JSON.parse(parent.practice_plan);
           if (saved.scope?.length) scope = saved.scope;
+          lectureId = saved.lectureId;
         }
-        const count = z
-          .number()
-          .int()
-          .min(1)
-          .max(5)
-          .parse(p.count ?? 3);
+        if (!scope.length)
+          scope = lectureId
+            ? await lecturePracticeScope(c, lectureId, request.signal)
+            : z.array(uuid).min(1).max(100).parse(p.conceptIds);
         const plan = planPractice(
           c,
           scope,
           count,
           kind,
-          z.enum(["auto", "easier", "harder"]).parse(p.difficulty || "auto"),
+          difficulty,
           p.parentSessionId,
         );
+        if (lectureId) plan.lectureId = lectureId;
         const qids = await generateQuestions(
           c,
           scope,
@@ -498,15 +518,7 @@ export async function POST(request: Request) {
           plan,
         );
         data = {
-          id: createAssessment(
-            c,
-            qids,
-            mode,
-            p.minutes
-              ? z.number().positive().max(600).parse(p.minutes)
-              : undefined,
-            plan,
-          ),
+          id: createAssessment(c, qids, mode, minutes, plan),
         };
         break;
       }

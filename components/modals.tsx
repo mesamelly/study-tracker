@@ -246,7 +246,7 @@ export default function AppModal({
     >
       {kind === "search" ? (
         <>
-          <Field label="Search concepts, sources, conversations, and courses">
+          <Field label="Search lectures, sources, conversations, and courses">
             <input
               autoFocus
               value={query}
@@ -282,21 +282,40 @@ export default function AppModal({
             ))}
           {results && (
             <>
+              {(results.lectures || []).map((lecture: any) => (
+                <button
+                  className="search-result"
+                  key={`lecture:${lecture.id}`}
+                  onClick={() => {
+                    go({
+                      view: "lecture",
+                      lecture: lecture.id,
+                      concept: undefined,
+                      session: undefined,
+                      thread: undefined,
+                    });
+                    onClose();
+                  }}
+                >
+                  {lecture.title}
+                  <small>Official lecture notes</small>
+                </button>
+              ))}
               {results.concepts.map((c: any) => (
                 <button
                   className="search-result"
                   key={c.id}
                   onClick={() => {
                     go({
-                      view: "concept",
-                      concept: c.id,
+                      view: "lecture",
+                      concept: undefined,
                       lecture: c.lecture_id,
                     });
                     onClose();
                   }}
                 >
                   {c.title}
-                  <small>Concept</small>
+                  <small>Related lecture</small>
                 </button>
               ))}
               {results.sources.map((p: any) => (

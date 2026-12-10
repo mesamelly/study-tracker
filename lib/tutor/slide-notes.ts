@@ -45,7 +45,7 @@ export type SlideNotesEvent =
   | { type: "status"; text: string; completed: number; total: number }
   | { type: "annotation"; pageId: string; markdown: string; saved: boolean }
   | { type: "done"; markdown: string };
-const policyVersion = 1;
+const policyVersion = 2;
 
 export function buildSlidePlan(
   courseId: string,
@@ -110,16 +110,54 @@ export function buildSlidePlan(
       ),
     )
     .map((page) => ({ ...page, text: learningText(page.text) }));
-  const fingerprint = createHash("sha256")
+  const legacyFingerprint = createHash("sha256")
     .update(
       JSON.stringify({
-        policyVersion,
+        policyVersion: 1,
         lecture: lecture.title,
         pages: orderedPages.map((page) => [page.id, page.text, page.concepts]),
         transcripts: transcripts.map((page) => [page.id, page.text]),
       }),
     )
     .digest("hex");
+  const fingerprint = createHash("sha256")
+    .update(
+      JSON.stringify({
+        policyVersion,
+        lectureId,
+        pages: orderedPages.map((page) => [page.id, page.text]),
+        transcripts: transcripts.map((page) => [page.id, page.text]),
+      }),
+    )
+    .digest("hex");
+  // Adopt matching older cache entries without altering their immutable originals.
+  // Topic labels are assessment metadata and must not invalidate official notes.
+  for (const page of pages) {
+    const legacy = one(
+      "SELECT * FROM slide_annotations WHERE course_id=? AND page_id=? AND fingerprint=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+      courseId,
+      page.id,
+      legacyFingerprint,
+    );
+    if (legacy)
+      run(
+        "INSERT INTO slide_annotations(id,course_id,page_id,fingerprint,content,context,created_at) SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM slide_annotations WHERE course_id=? AND page_id=? AND fingerprint=?)",
+        id(),
+        courseId,
+        page.id,
+        fingerprint,
+        legacy.content,
+        JSON.stringify({
+          ...JSON.parse(legacy.context),
+          policyVersion,
+          adoptedFrom: legacy.id,
+        }),
+        legacy.created_at,
+        courseId,
+        page.id,
+        fingerprint,
+      );
+  }
   const annotations = Object.fromEntries(
     pages.map((page) => [
       page.id,

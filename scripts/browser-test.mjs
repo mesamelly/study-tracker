@@ -174,6 +174,7 @@ try {
   await page.goto(
     `${url}/?view=course&course=${courseId}&lecture=${lectureId}`,
   );
+  await page.getByText("Advanced assessment tools", { exact: true }).click();
   await page
     .getByRole("button", { name: "Extract concepts", exact: true })
     .click();
@@ -666,6 +667,8 @@ try {
     import {ingestBuffer} from './lib/ingest.ts';
     import {saveLesson} from './lib/store.ts';
     import {buildSlidePlan,streamSlideNotes} from './lib/tutor/slide-notes.ts';
+    import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';
+    import {planPractice} from './lib/assessment/adaptive.ts';
     const course=${JSON.stringify(courseId)},lecture=id(),concept=id();
     run('INSERT INTO lectures VALUES(?,?,?,?)',lecture,course,'Lecture 2: Annotated slides',2);
     await ingestBuffer(course,'original-slides.pdf',fs.readFileSync(${JSON.stringify(slidePdf)}),lecture);
@@ -678,7 +681,10 @@ try {
     const sourceCitation='[Transcript](/?course='+course+'&view=sources&source='+transcript.id+'&page=1)';
     const fixture={name:'test-only annotation seed',async *stream(request){const marker='Requested slides: ';const start=request.prompt.indexOf(marker)+marker.length;const end=request.prompt.indexOf('. Relevant transcript excerpts:',start);const pages=JSON.parse(request.prompt.slice(start,end));yield {type:'text',text:pages.map((page,i)=>'<!-- slide:'+page.pageId+' -->\\n\\nThis slide connects local derivatives to the gradient calculation on the next slide. The local factors multiply: $2 \\\\times 3=6$.\\n\\n**From the transcript:** The instructor explains how the gradient motivates a parameter update. '+sourceCitation).join('\\n\\n')};}};
     for await(const event of streamSlideNotes(plan,undefined,fixture)){}
-    console.log(JSON.stringify({lecture,concept,transcriptId:transcript.id,pages:plan.pages.map(p=>p.id)}));
+    const practicePlan=planPractice(course,[concept],3);practicePlan.lectureId=lecture;
+    const questions=Array.from({length:3},(_,index)=>saveQuestion(course,{prompt:'If the local factors are 2 and 3, what is their product? Check '+(index+1)+'.',conceptIds:[concept],format:'numerical',difficulty:'easy',family:'lecture-practice-'+index,options:[],solution:'The local product is 2 times 3, or 6.',rubric:[{id:'multiply',description:'Compute the local derivative product',points:1,conceptId:concept,skill:'application'}],hints:[],citations:['[Slides](/?course='+course+'&view=sources&source='+plan.pages[0].source_id+'&page=1)'],numericAnswer:6,tolerance:0,unit:null,correctOptions:[],focus:'Local derivative products',expectedResponse:'one_value'}));
+    const practiceId=createAssessment(course,questions,'learning',undefined,practicePlan);
+    console.log(JSON.stringify({lecture,concept,practiceId,transcriptId:transcript.id,pages:plan.pages.map(p=>p.id)}));
   `,
     ],
     { cwd, env, encoding: "utf8" },
@@ -695,15 +701,19 @@ try {
   await slidePage.goto(
     `${url}/?view=concept&course=${courseId}&lecture=${slides.lecture}&concept=${slides.concept}`,
   );
+  await slidePage.waitForURL(
+    (url) =>
+      url.searchParams.get("view") === "lecture" &&
+      !url.searchParams.has("concept"),
+  );
   await slidePage
-    .getByRole("tab", { name: "Slides and notes", exact: true })
+    .getByRole("heading", { name: "Lecture 2: Annotated slides", exact: true })
     .waitFor();
-  await slidePage
-    .getByRole("heading", {
-      name: "Original slides and annotations",
-      exact: true,
-    })
-    .waitFor();
+  assert.equal(await slidePage.locator(".concept-row").count(), 0);
+  assert.equal(
+    await slidePage.locator(".slide-annotation .metadata button").count(),
+    0,
+  );
   assert.equal(await slidePage.locator(".annotated-slide").count(), 3);
   assert.deepEqual(
     await slidePage
@@ -743,7 +753,7 @@ try {
     courseId,
     conceptId: slides.concept,
   });
-  assert.equal(revisions.length, 2);
+  assert.equal(revisions.length, 1);
   assert.ok(
     revisions.some((revision) =>
       revision.content.includes("earlier saved explanation"),
@@ -762,19 +772,68 @@ try {
     .first()
     .waitFor();
   await slidePage
-    .getByRole("button", { name: "Open entire lecture", exact: true })
+    .getByText("Earlier explanations and personal notes", { exact: true })
     .click();
   await slidePage
-    .getByRole("heading", {
-      name: "Lecture 2: Annotated slides: annotated slides",
-      exact: true,
-    })
+    .getByRole("button", { name: "Slide-based learning", exact: true })
+    .click();
+  await slidePage
+    .getByRole("tab", { name: "Saved explanation", exact: true })
     .waitFor();
-  assert.equal(await slidePage.locator(".annotated-slide").count(), 3);
+  await slidePage
+    .getByText(
+      "The earlier saved explanation must remain in revision history.",
+      { exact: true },
+    )
+    .waitFor();
+  await slidePage
+    .getByRole("button", { name: "Open official notes", exact: true })
+    .click();
+  await slidePage
+    .getByRole("button", { name: "Bookmark lecture notes", exact: true })
+    .click();
+  await slidePage
+    .getByRole("button", { name: "Remove lecture bookmark", exact: true })
+    .waitFor();
+  await slidePage
+    .getByRole("button", { name: "Resume lecture practice", exact: true })
+    .first()
+    .click();
+  await slidePage
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  assert.equal(
+    new URL(slidePage.url()).searchParams.get("session"),
+    slides.practiceId,
+  );
+  await slidePage.getByLabel("Your answer", { exact: true }).fill("6");
+  await slidePage.waitForTimeout(850);
+  await slidePage
+    .getByRole("button", { name: "Official notes", exact: true })
+    .click();
+  await slidePage
+    .getByText("Saved annotation", { exact: true })
+    .first()
+    .waitFor();
+  await slidePage
+    .getByRole("button", { name: "Resume lecture practice", exact: true })
+    .first()
+    .click();
+  await slidePage.getByLabel("Your answer", { exact: true }).waitFor();
+  assert.equal(
+    await slidePage.getByLabel("Your answer", { exact: true }).inputValue(),
+    "6",
+  );
+  const lectureAssessment = await action("assessment", {
+    courseId,
+    sessionId: slides.practiceId,
+  });
+  assert.equal(lectureAssessment.questions[0].submitted, false);
+  assert.equal(lectureAssessment.practicePlan.lectureId, slides.lecture);
   await browser.close();
   browser = null;
   checks.push(
-    "Original PDF slides in page order, transcript selection, persistent cached annotations, source links and preserved earlier explanation in both themes",
+    "Lecture-first official notes, no topic folders, old URL recovery, source ordering, transcript selection, preserved earlier work and resumable lecture practice in both themes",
   );
   if (process.env.STUDYGRAPH_TEST_LIVE_LESSON === "1") {
     browser = await chromium.launch({ channel: "chrome", headless: true });

@@ -22,12 +22,22 @@ import {
 } from "./shared";
 import { skillLabels, type Skill } from "@/lib/types";
 import { isUncertainty } from "@/lib/assessment/short-response";
+import { LectureWorkflow } from "./lecture-workflow";
+import { sessionLectureId } from "@/lib/lecture-navigation";
 export default function Practice() {
   const { data, location, go, task, busy, refresh, ask } = useSG();
   const [selected, setSelected] = useState<string[]>(
       location.concept ? [location.concept] : [],
     ),
-    [lecture, setLecture] = useState(location.lecture || ""),
+    [lecture, setLecture] = useState(
+      location.lecture ||
+        data.sources.find(
+          (source) => source.kind === "slides" && source.status === "ready",
+        )?.lecture_id ||
+        data.lectures[0]?.id ||
+        "",
+    ),
+    [customScope, setCustomScope] = useState(!!location.concept),
     [mode, setMode] = useState("learning"),
     [count, setCount] = useState(3),
     [kind, setKind] = useState("diagnostic"),
@@ -44,8 +54,13 @@ export default function Practice() {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null),
     initial = useRef(false);
   useEffect(() => {
+    const lectureId =
+      location.lecture ||
+      data.concepts.find((concept) => concept.id === location.concept)
+        ?.lecture_id;
+    if (lectureId) setLecture(lectureId);
+    setCustomScope(!!location.concept);
     setSelected(location.concept ? [location.concept] : []);
-    setLecture(location.lecture || "");
   }, [location.concept, location.lecture]);
   useEffect(() => {
     setSession(null);
@@ -102,7 +117,16 @@ export default function Practice() {
   async function generate(nextKind = kind, parentSessionId?: string) {
     const result = await api("generateAssessment", {
       courseId: location.course,
-      conceptIds: parentSessionId ? session.practicePlan.scope : selected,
+      conceptIds: parentSessionId
+        ? session.practicePlan.scope
+        : customScope
+          ? selected
+          : activeSelected,
+      lectureId: parentSessionId
+        ? session.practicePlan.lectureId
+        : !customScope && lecture
+          ? lecture
+          : undefined,
       count,
       mode,
       kind: nextKind,
@@ -111,7 +135,12 @@ export default function Practice() {
       minutes: mode === "exam" ? minutes : undefined,
     });
     await refresh();
-    go({ session: result.id });
+    go({
+      session: result.id,
+      lecture: parentSessionId
+        ? session.practicePlan.lectureId || lecture || undefined
+        : lecture || undefined,
+    });
   }
   async function nextQuestion() {
     if (timer.current) clearTimeout(timer.current);
@@ -183,10 +212,27 @@ export default function Practice() {
     session?.practice_kind && session.practice_kind !== "legacy";
   const currentIndex = session?.practiceState?.index || 0;
   const currentQuestion = session?.questions[currentIndex];
+  const activeSelected = customScope
+    ? selected
+    : data.concepts
+        .filter((concept) => !lecture || concept.lecture_id === lecture)
+        .map((concept) => concept.id);
+  const practiceLectureId = session
+    ? sessionLectureId(session, data.concepts)
+    : lecture;
   return (
     <>
+      {practiceLectureId && (
+        <LectureWorkflow lectureId={practiceLectureId} active="practice" />
+      )}
       <TitleBlock
-        title={session ? session.title : "Practice with purpose"}
+        title={
+          session
+            ? session.title
+            : lecture
+              ? `Practice: ${data.lectures.find((item) => item.id === lecture)?.title || "Lecture"}`
+              : "Practice with purpose"
+        }
         description={
           session ? (
             <div className="metadata">
@@ -214,7 +260,7 @@ export default function Practice() {
               )}
             </div>
           ) : (
-            "Demonstrate what you understand. Find the next useful question."
+            "Start with short questions from your lecture, then focus on what needs work."
           )
         }
         actions={
@@ -720,21 +766,37 @@ export default function Practice() {
               >
                 View progress
               </Button>
+              {practiceLectureId && (
+                <Button
+                  onClick={() =>
+                    go({
+                      view: "lecture",
+                      lecture: practiceLectureId,
+                      concept: undefined,
+                      session: undefined,
+                      thread: undefined,
+                    })
+                  }
+                >
+                  Back to official notes
+                </Button>
+              )}
             </InlineInfoBlock>
           )}
         </>
       ) : (
         <>
-          {!data.concepts.length ? (
+          {!data.lectures.length ? (
             <Empty
-              title="Add concepts before practising"
+              title="Import lecture materials before practising"
               action={
                 <Button onClick={() => go({ view: "course" })}>
                   Open course
                 </Button>
               }
             >
-              Import your course materials, then extract or add concepts.
+              Add your slides or readings. Practice will use their content
+              directly.
             </Empty>
           ) : (
             <div className="practice-setup">
@@ -750,6 +812,14 @@ export default function Practice() {
                     value={lecture}
                     onChange={(e) => {
                       setLecture(e.target.value);
+                      setCustomScope(false);
+                      go({
+                        view: "practice",
+                        lecture: e.target.value || undefined,
+                        concept: undefined,
+                        session: undefined,
+                        thread: undefined,
+                      });
                       setSelected(
                         data.concepts
                           .filter(
@@ -824,52 +894,92 @@ export default function Practice() {
                   </Field>
                 )}
               </div>
-              <div className="actions">
-                <Button
-                  onClick={() =>
-                    setSelected(
-                      data.concepts
-                        .filter((c) => !lecture || c.lecture_id === lecture)
-                        .map((c) => c.id),
-                    )
-                  }
-                >
-                  Select all in scope
-                </Button>
-                <Button onClick={() => setSelected([])}>Clear selection</Button>
-                {neighborhood.length > 1 && (
-                  <Button onClick={() => setSelected(neighborhood)}>
-                    Include graph neighbors
-                  </Button>
-                )}
-              </div>
-              <fieldset className="concept-checks">
-                <legend>{selected.length} concepts selected</legend>
-                {data.concepts
-                  .filter((c) => !lecture || c.lecture_id === lecture)
-                  .map((c) => (
-                    <label key={c.id}>
-                      <input
-                        type="checkbox"
-                        checked={selected.includes(c.id)}
-                        onChange={() =>
-                          setSelected(
-                            selected.includes(c.id)
-                              ? selected.filter((id) => id !== c.id)
-                              : [...selected, c.id],
+              <details className="advanced-practice-scope">
+                <summary>Choose specific assessment topics (optional)</summary>
+                <div className="actions wrap">
+                  <Button
+                    onClick={() => {
+                      setCustomScope(true);
+                      setSelected(
+                        data.concepts
+                          .filter(
+                            (concept) =>
+                              !lecture || concept.lecture_id === lecture,
                           )
-                        }
-                      />
-                      <span>
-                        {c.title}
-                        <small>{c.mastery.state}</small>
-                      </span>
-                    </label>
-                  ))}
-              </fieldset>
+                          .map((concept) => concept.id),
+                      );
+                    }}
+                  >
+                    Select all in scope
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setCustomScope(true);
+                      setSelected([]);
+                    }}
+                  >
+                    Clear selection
+                  </Button>
+                  {neighborhood.length > 1 && (
+                    <Button
+                      onClick={() => {
+                        setCustomScope(true);
+                        setSelected(neighborhood);
+                      }}
+                    >
+                      Include graph neighbors
+                    </Button>
+                  )}
+                  <Button onClick={() => setCustomScope(false)}>
+                    Use the whole lecture
+                  </Button>
+                </div>
+                <fieldset className="concept-checks">
+                  <legend>
+                    {activeSelected.length} assessment topics prepared
+                  </legend>
+                  {!activeSelected.length && !customScope && (
+                    <p className="caption">
+                      Coverage is prepared automatically when you start
+                      practice.
+                    </p>
+                  )}
+                  {data.concepts
+                    .filter(
+                      (concept) => !lecture || concept.lecture_id === lecture,
+                    )
+                    .map((concept) => (
+                      <label key={concept.id}>
+                        <input
+                          type="checkbox"
+                          checked={activeSelected.includes(concept.id)}
+                          onChange={() => {
+                            setCustomScope(true);
+                            setSelected(
+                              activeSelected.includes(concept.id)
+                                ? activeSelected.filter(
+                                    (id) => id !== concept.id,
+                                  )
+                                : [...activeSelected, concept.id],
+                            );
+                          }}
+                        />
+                        <span>
+                          {concept.title}
+                          <small>{concept.mastery.state}</small>
+                        </span>
+                      </label>
+                    ))}
+                </fieldset>
+              </details>
               <Button
                 primary
-                disabled={!selected.length || !!busy}
+                disabled={
+                  !!busy ||
+                  (customScope
+                    ? !selected.length
+                    : !lecture && !activeSelected.length)
+                }
                 onClick={() =>
                   task(
                     () => generate(),

@@ -1960,3 +1960,25 @@ button.primary:hover:not(:disabled) {
 .slide-annotation {
   margin-top: 16px;
 }
+
+.lecture-workflow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 20px;
+}
+.lecture-workflow [aria-current="page"] {
+  background: var(--sg-selected);
+  border-color: var(--sg-accent);
+}
+.lecture-leaf {
+  padding-left: 28px;
+}
+.saved-lecture-work,
+.advanced-practice-scope,
+.advanced-assessment-tools {
+  margin: 24px 0;
+}
+.saved-lecture-work .button {
+  margin: 6px 8px 6px 0;
+}

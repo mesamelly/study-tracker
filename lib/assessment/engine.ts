@@ -206,8 +206,10 @@ export async function generateQuestions(
   const scopedCriterion =
     criterionOptions.length === 1
       ? criterionOptions[0]
-      : z.discriminatedUnion(
-          "conceptId",
+      : // Structured-output providers accept anyOf; Zod's discriminated union
+        // emits oneOf, which they reject. Server validation still checks each
+        // criterion against its question's exact concept and applicable skill.
+        z.union(
           criterionOptions as [
             (typeof criterionOptions)[number],
             ...(typeof criterionOptions)[number][],

@@ -111,7 +111,7 @@ export function snapshot(courseId?: string) {
       ).map((c) => getConcept(courseId, c.id))
     : [];
   const courses: any[] = all(
-    "SELECT c.*, (SELECT count(*) FROM concepts WHERE course_id=c.id) AS concept_count,(SELECT count(*) FROM lectures WHERE course_id=c.id) AS lecture_count,(SELECT count(*) FROM sources WHERE course_id=c.id) AS source_count FROM courses c ORDER BY position,created_at",
+    "SELECT c.*, (SELECT count(*) FROM concepts WHERE course_id=c.id) AS concept_count,(SELECT count(*) FROM lectures WHERE course_id=c.id) AS lecture_count,(SELECT count(*) FROM sources WHERE course_id=c.id) AS source_count,(SELECT count(*) FROM attempts a WHERE a.course_id=c.id) AS attempt_count,(SELECT count(DISTINCT k.lecture_id) FROM attempts a JOIN question_concepts qc ON qc.question_id=a.question_id JOIN concepts k ON k.id=qc.concept_id WHERE a.course_id=c.id) AS practised_lecture_count FROM courses c ORDER BY position,created_at",
   ).map((c) => {
     const cc =
       c.id === courseId
@@ -138,13 +138,19 @@ export function snapshot(courseId?: string) {
       : [],
     lectures: courseId
       ? all(
-          "SELECT * FROM lectures WHERE course_id=? ORDER BY position,title",
+          "SELECT l.*,(SELECT count(*) FROM source_pages p JOIN sources s ON s.id=p.source_id WHERE s.course_id=l.course_id AND s.lecture_id=l.id AND s.kind='slides' AND s.status='ready') AS slide_count,(SELECT count(DISTINCT a.id) FROM attempts a JOIN question_concepts qc ON qc.question_id=a.question_id JOIN concepts k ON k.id=qc.concept_id WHERE a.course_id=l.course_id AND k.lecture_id=l.id) AS attempt_count FROM lectures l WHERE l.course_id=? ORDER BY l.position,l.title",
           courseId,
         )
       : [],
     sources: courseId
       ? all(
           "SELECT s.id,s.name,s.kind,s.status,s.error,s.lecture_id,count(p.id) AS pages FROM sources s LEFT JOIN source_pages p ON p.source_id=s.id WHERE s.course_id=? GROUP BY s.id ORDER BY s.created_at",
+          courseId,
+        )
+      : [],
+    savedReferences: courseId
+      ? all(
+          "SELECT c.id,c.title,c.lecture_id FROM concepts c WHERE c.course_id=? AND (c.lesson IS NOT NULL OR EXISTS(SELECT 1 FROM notes n WHERE n.course_id=c.course_id AND n.concept_id=c.id) OR EXISTS(SELECT 1 FROM conversations t JOIN messages m ON m.conversation_id=t.id WHERE t.course_id=c.course_id AND t.concept_id=c.id)) ORDER BY c.lecture_id,c.position",
           courseId,
         )
       : [],

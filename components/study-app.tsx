@@ -48,6 +48,7 @@ import {
   StatusLabel,
   TitleBlock,
   Markdown,
+  InlineInfoBlock,
   type Location,
   dateLabel,
 } from "./shared";
@@ -59,6 +60,11 @@ import Practice from "./practice";
 import Progress, { studyQueue } from "./progress";
 import ConceptGraph from "./graph";
 import AppModal from "./modals";
+import {
+  bookmarkedLectures,
+  lectureFirstLocation,
+} from "@/lib/lecture-navigation";
+import { LecturePracticeButton, SavedLectureWork } from "./lecture-workflow";
 const empty: Snapshot = {
   courses: [],
   lectures: [],
@@ -109,6 +115,7 @@ export default function StudyApp() {
       >
     >({});
   const current = useRef(location),
+    navigationData = useRef<Snapshot>(empty),
     conceptAliases = useRef<{ id: string; target_id: string }[]>([]),
     requestId = useRef(0),
     prefsTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -120,11 +127,14 @@ export default function StudyApp() {
     });
     if (n === requestId.current) {
       conceptAliases.current = snapshot.conceptAliases || [];
+      navigationData.current = snapshot;
+      let next = { ...current.current };
       const alias = conceptAliases.current.find(
-        (item) => item.id === current.current.concept,
+        (item) => item.id === next.concept,
       );
-      if (alias) {
-        const next = { ...current.current, concept: alias.target_id };
+      if (alias) next.concept = alias.target_id;
+      next = lectureFirstLocation(next, snapshot);
+      if (JSON.stringify(next) !== JSON.stringify(current.current)) {
         current.current = next;
         setLocation(next);
         const query = new URLSearchParams();
@@ -154,6 +164,11 @@ export default function StudyApp() {
       };
       setExpandedChat(false);
     }
+    if (updates.lecture && updates.lecture !== previous.lecture) {
+      next.concept = updates.concept;
+      next.thread = updates.thread;
+      next.session = updates.session;
+    }
     if (updates.view && updates.view !== previous.view) {
       if (updates.view !== "sources") {
         next.source = undefined;
@@ -166,6 +181,7 @@ export default function StudyApp() {
       (item) => item.id === next.concept,
     );
     if (alias) next.concept = alias.target_id;
+    next = lectureFirstLocation(next, navigationData.current);
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(next))
       if (value) query.set(key, value);
@@ -177,7 +193,15 @@ export default function StudyApp() {
     current.current = next;
     setLocation(next);
     api("preference", { key: "navigation", value: next }).catch(() => {});
-    if (next.concept) {
+    if (
+      next.lecture &&
+      ["lecture", "lecture-notes", "practice"].includes(next.view)
+    ) {
+      api("preference", {
+        key: `recent:${next.course}`,
+        value: { lecture: next.lecture, at: new Date().toISOString() },
+      }).catch(() => {});
+    } else if (next.concept) {
       api("preference", {
         key: `recent:${next.course}`,
         value: { concept: next.concept, at: new Date().toISOString() },
@@ -226,7 +250,7 @@ export default function StudyApp() {
     }
     init();
     const pop = () => {
-      const loc = parseLocation();
+      const loc = lectureFirstLocation(parseLocation(), navigationData.current);
       current.current = loc;
       setLocation(loc);
     };
@@ -301,6 +325,20 @@ export default function StudyApp() {
   const activeConcept = data.concepts.find((c) => c.id === location.concept);
   const activeLecture = data.lectures.find((l) => l.id === location.lecture);
   const showWorkspace = location.view !== "home";
+  const lectureBookmarks = bookmarkedLectures(data, location.course);
+  const continueStudy = (courseId: string) => {
+    const recent = data.preferences[`recent:${courseId}`];
+    go({
+      course: courseId,
+      view: recent?.lecture
+        ? "lecture"
+        : recent?.concept
+          ? "concept"
+          : "course",
+      lecture: recent?.lecture,
+      concept: recent?.concept,
+    });
+  };
   const openModal = (kind: string, entity?: any) => setModal({ kind, entity });
   const toggle = (key: string) =>
     setExpansion((s) => ({ ...s, [key]: !s[key] }));
@@ -512,18 +550,17 @@ export default function StudyApp() {
                       </div>
                       <div className="course-stats">
                         <span>{c.lecture_count} lecture folders</span>
-                        <span>{c.concept_count} concepts</span>
+                        <span>{c.attempt_count} questions answered</span>
                       </div>
                       <div className="course-progress">
                         <span>
-                          {c.assessed
-                            ? `${c.assessed} of ${c.concept_count} concepts assessed`
-                            : "Not assessed"}
+                          {c.practised_lecture_count} of {c.lecture_count}{" "}
+                          lectures practised
                         </span>
                         <progress
-                          value={c.assessed}
-                          max={c.concept_count || 1}
-                          aria-label="Assessment coverage"
+                          value={c.practised_lecture_count}
+                          max={c.lecture_count || 1}
+                          aria-label="Lecture practice coverage"
                         />
                       </div>
                       <p className="caption">
@@ -549,9 +586,9 @@ export default function StudyApp() {
                   Start with a course, build understanding
                 </SectionHeaderBlock>
                 <p>
-                  Import slides and transcripts, connect concepts, and ask a
-                  tutor that remembers your questions. Assessment evidence will
-                  show you what to practise next.
+                  Import slides and transcripts, read your official lecture
+                  notes, and start with short practice questions. Your answers
+                  guide what to practise next.
                 </p>
                 <p className="muted">
                   Your library and study history stay on this computer.
@@ -560,7 +597,7 @@ export default function StudyApp() {
             )}
             <div className="home-bottom">
               <section>
-                <SectionHeaderBlock>Recently studied</SectionHeaderBlock>
+                <SectionHeaderBlock>Recent lectures</SectionHeaderBlock>
                 {data.courses.some(
                   (c) => data.preferences[`recent:${c.id}`],
                 ) ? (
@@ -570,13 +607,7 @@ export default function StudyApp() {
                       <button
                         className="list-row"
                         key={c.id}
-                        onClick={() =>
-                          go({
-                            view: "concept",
-                            course: c.id,
-                            concept: data.preferences[`recent:${c.id}`].concept,
-                          })
-                        }
+                        onClick={() => continueStudy(c.id)}
                       >
                         <span>{c.title}</span>
                         <span>Continue studying</span>
@@ -584,7 +615,7 @@ export default function StudyApp() {
                     ))
                 ) : (
                   <p className="muted">
-                    Your recently visited concepts will appear here.
+                    Your recently opened lectures will appear here.
                   </p>
                 )}
               </section>
@@ -644,7 +675,7 @@ export default function StudyApp() {
                     <MagnifyingGlassIcon size={16} />
                     <input
                       aria-label="Search course explorer"
-                      placeholder="Find a concept"
+                      placeholder="Find a lecture"
                       value={treeSearch}
                       onChange={(e) => setTreeSearch(e.target.value)}
                     />
@@ -699,89 +730,46 @@ export default function StudyApp() {
                             {expanded &&
                               tree &&
                               tree.lectures.map((l) => {
-                                const expandedLecture =
-                                  expansion[l.id] ?? l.id === location.lecture;
-                                const concepts = tree.concepts.filter(
-                                  (x) =>
-                                    x.lecture_id === l.id &&
-                                    x.title
-                                      .toLowerCase()
-                                      .includes(treeSearch.toLowerCase()),
-                                );
-                                if (
-                                  treeSearch &&
-                                  !concepts.length &&
-                                  !l.title
+                                const matches =
+                                  l.title
                                     .toLowerCase()
-                                    .includes(treeSearch.toLowerCase())
-                                )
-                                  return null;
+                                    .includes(treeSearch.toLowerCase()) ||
+                                  tree.concepts.some(
+                                    (concept) =>
+                                      concept.lecture_id === l.id &&
+                                      concept.title
+                                        .toLowerCase()
+                                        .includes(treeSearch.toLowerCase()),
+                                  );
+                                if (treeSearch && !matches) return null;
                                 return (
-                                  <div className="lecture-branch" key={l.id}>
-                                    <div className="tree-lecture">
-                                      <button
-                                        className="caret"
-                                        aria-label={`${expandedLecture ? "Collapse" : "Expand"} ${l.title}`}
-                                        aria-expanded={expandedLecture}
-                                        onClick={() => toggle(l.id)}
-                                      >
-                                        {expandedLecture ? (
-                                          <CaretDownIcon size={12} />
-                                        ) : (
-                                          <CaretRightIcon size={12} />
-                                        )}
-                                      </button>
-                                      <button
-                                        onClick={() =>
-                                          go({
-                                            view: "lecture",
-                                            course: c.id,
-                                            lecture: l.id,
-                                            concept: undefined,
-                                          })
-                                        }
-                                      >
-                                        <FolderIcon size={16} />
-                                        <span>{l.title}</span>
-                                      </button>
-                                    </div>
-                                    {(expandedLecture || !!treeSearch) &&
-                                      concepts.map((concept) => (
-                                        <button
-                                          key={concept.id}
-                                          className={`tree-row concept-row ${concept.id === location.concept ? "selected" : ""}`}
-                                          aria-current={
-                                            concept.id === location.concept
-                                              ? "page"
-                                              : undefined
-                                          }
-                                          title={`${concept.title}: ${concept.mastery.state}`}
-                                          onClick={() =>
-                                            go({
-                                              view: "concept",
-                                              course: c.id,
-                                              lecture: l.id,
-                                              concept: concept.id,
-                                            })
-                                          }
-                                        >
-                                          <span
-                                            className="mastery-symbol"
-                                            aria-label={concept.mastery.state}
-                                          >
-                                            {["Mastered", "Retained"].includes(
-                                              concept.mastery.state,
-                                            )
-                                              ? "✓"
-                                              : concept.mastery.state ===
-                                                  "Developing"
-                                                ? "◐"
-                                                : "○"}
-                                          </span>
-                                          <span>{concept.title}</span>
-                                        </button>
-                                      ))}
-                                  </div>
+                                  <button
+                                    className={`tree-row lecture-leaf ${l.id === location.lecture ? (["lecture", "lecture-notes", "practice"].includes(location.view) ? "selected" : "") : ""}`}
+                                    aria-current={
+                                      l.id === location.lecture &&
+                                      [
+                                        "lecture",
+                                        "lecture-notes",
+                                        "practice",
+                                      ].includes(location.view)
+                                        ? "page"
+                                        : undefined
+                                    }
+                                    key={l.id}
+                                    onClick={() =>
+                                      go({
+                                        view: "lecture",
+                                        course: c.id,
+                                        lecture: l.id,
+                                        concept: undefined,
+                                        session: undefined,
+                                        thread: undefined,
+                                      })
+                                    }
+                                  >
+                                    <BookOpenIcon size={17} />
+                                    <span>{l.title}</span>
+                                  </button>
                                 );
                               })}
                           </div>
@@ -797,30 +785,30 @@ export default function StudyApp() {
                         <BookmarkSimpleIcon size={16} />
                         Bookmarks
                       </h3>
-                      {data.concepts
-                        .filter((c) =>
-                          (data.preferences.bookmarks || []).includes(c.id),
+                      {data.lectures
+                        .filter((lecture) =>
+                          lectureBookmarks.includes(lecture.id),
                         )
-                        .map((c) => (
+                        .map((lecture) => (
                           <button
                             className="tree-row"
-                            key={c.id}
+                            key={lecture.id}
                             onClick={() =>
                               go({
-                                view: "concept",
-                                concept: c.id,
-                                lecture: c.lecture_id,
+                                view: "lecture",
+                                lecture: lecture.id,
+                                concept: undefined,
+                                session: undefined,
+                                thread: undefined,
                               })
                             }
                           >
-                            {c.title}
+                            {lecture.title}
                           </button>
                         ))}
-                      {!data.concepts.some((c) =>
-                        (data.preferences.bookmarks || []).includes(c.id),
-                      ) && (
+                      {!lectureBookmarks.length && (
                         <p className="caption">
-                          Save a concept to return to it.
+                          Bookmark a lecture to return to its notes.
                         </p>
                       )}
                     </div>
@@ -835,7 +823,9 @@ export default function StudyApp() {
                       <button
                         className={`tree-row ${location.view === view ? "selected" : ""}`}
                         key={view}
-                        onClick={() => go({ view, session: undefined })}
+                        onClick={() =>
+                          go({ view, session: undefined, concept: undefined })
+                        }
                       >
                         <Icon size={18} />
                         {label}
@@ -944,7 +934,7 @@ export default function StudyApp() {
               </div>
               <div
                 className="learning-scroll"
-                key={`${location.course}-${location.view}-${location.concept || ""}`}
+                key={`${location.course}-${location.view}-${location.lecture || ""}-${location.concept || ""}`}
               >
                 {!course ? (
                   <Empty
@@ -957,9 +947,16 @@ export default function StudyApp() {
                   >
                     Open an existing course or create a new one.
                   </Empty>
-                ) : location.view === "concept" ? (
+                ) : ["concept", "reference"].includes(location.view) ? (
                   <Lesson />
-                ) : location.view === "lecture-notes" ? (
+                ) : location.view === "lecture-notes" ||
+                  (location.view === "lecture" &&
+                    data.sources.some(
+                      (source) =>
+                        source.lecture_id === location.lecture &&
+                        source.kind === "slides" &&
+                        source.status === "ready",
+                    )) ? (
                   <SlideNotes lectureId={location.lecture} />
                 ) : location.view === "sources" ? (
                   <Sources />
@@ -1006,7 +1003,7 @@ export default function StudyApp() {
                     <div className="overview-intro">
                       <h2>
                         {activeLecture
-                          ? "Explore the ideas in this lecture."
+                          ? "Read the lecture, then practise."
                           : "Make room for understanding."}
                       </h2>
                       <p>
@@ -1014,33 +1011,25 @@ export default function StudyApp() {
                         practise until you can explain it yourself.
                       </p>
                     </div>
-                    <div className="metrics compact">
-                      <div className="metric">
-                        <strong>{data.lectures.length}</strong>
-                        <span>Lecture folders</span>
+                    {!activeLecture && (
+                      <div className="metrics compact">
+                        <div className="metric">
+                          <strong>{data.lectures.length}</strong>
+                          <span>Lectures</span>
+                        </div>
+                        <div className="metric">
+                          <strong>{course.attempt_count}</strong>
+                          <span>Questions answered</span>
+                        </div>
+                        <div className="metric">
+                          <strong>{course.practised_lecture_count}</strong>
+                          <span>Lectures practised</span>
+                        </div>
                       </div>
-                      <div className="metric">
-                        <strong>{data.concepts.length}</strong>
-                        <span>Concepts</span>
-                      </div>
-                      <div className="metric">
-                        <strong>
-                          {course.assessed} / {course.concept_count}
-                        </strong>
-                        <span>Concepts assessed</span>
-                      </div>
-                    </div>
+                    )}
                     <div className="actions wrap">
                       {data.preferences[`recent:${course.id}`] && (
-                        <Button
-                          onClick={() =>
-                            go({
-                              view: "concept",
-                              concept:
-                                data.preferences[`recent:${course.id}`].concept,
-                            })
-                          }
-                        >
+                        <Button onClick={() => continueStudy(course.id)}>
                           Continue studying
                         </Button>
                       )}
@@ -1048,83 +1037,44 @@ export default function StudyApp() {
                         <UploadSimpleIcon />
                         Import materials
                       </Button>
-                      <Button
-                        disabled={!data.lectures.length}
-                        onClick={() =>
-                          openModal("extract", { lectureId: location.lecture })
-                        }
-                      >
-                        <LightningIcon />
-                        Extract concepts
-                      </Button>
-                      <Button
-                        disabled={!data.lectures.length}
-                        onClick={() =>
-                          openModal("concept", { lectureId: location.lecture })
-                        }
-                      >
-                        <PlusIcon />
-                        Add concept
-                      </Button>
                       <Button onClick={() => openModal("lecture")}>
                         New lecture
                       </Button>
                     </div>
+                    <details className="advanced-assessment-tools">
+                      <summary>Advanced assessment tools</summary>
+                      <div className="actions wrap">
+                        <Button
+                          disabled={!data.lectures.length}
+                          onClick={() =>
+                            openModal("extract", {
+                              lectureId: location.lecture,
+                            })
+                          }
+                        >
+                          Extract concepts
+                        </Button>
+                        <Button
+                          disabled={!data.lectures.length}
+                          onClick={() =>
+                            openModal("concept", {
+                              lectureId: location.lecture,
+                            })
+                          }
+                        >
+                          Add assessment topic
+                        </Button>
+                      </div>
+                    </details>
                     {activeLecture ? (
                       <>
-                        <div className="actions">
-                          <Button
-                            primary
-                            onClick={() =>
-                              go({ view: "lecture-notes", concept: undefined })
-                            }
-                          >
-                            Open annotated slides
-                          </Button>
-                        </div>
-                        <SectionHeaderBlock>Concepts</SectionHeaderBlock>
-                        {data.concepts
-                          .filter((c) => c.lecture_id === activeLecture.id)
-                          .map((c) => (
-                            <button
-                              className="list-row"
-                              key={c.id}
-                              onClick={() =>
-                                go({ view: "concept", concept: c.id })
-                              }
-                            >
-                              <span>
-                                <strong>{c.title}</strong>
-                                <small>
-                                  <Markdown inline>
-                                    {c.description.split("\n")[0]}
-                                  </Markdown>
-                                </small>
-                              </span>
-                              <StatusLabel state={c.mastery.state} />
-                            </button>
-                          ))}
-                        {!data.concepts.some(
-                          (c) => c.lecture_id === activeLecture.id,
-                        ) && (
-                          <Empty
-                            title="Discover the concepts in these sources"
-                            action={
-                              <Button
-                                onClick={() =>
-                                  openModal("extract", {
-                                    lectureId: activeLecture.id,
-                                  })
-                                }
-                              >
-                                Extract lecture concepts
-                              </Button>
-                            }
-                          >
-                            Review the proposed inventory before saving it to
-                            your course.
-                          </Empty>
-                        )}
+                        <InlineInfoBlock>
+                          No slide deck is linked yet. Read the source materials
+                          below, or import slides to create official annotated
+                          notes.
+                        </InlineInfoBlock>
+                        <LecturePracticeButton lectureId={activeLecture.id} />
+                        <SavedLectureWork lectureId={activeLecture.id} />
                         <SectionHeaderBlock>
                           Lecture materials
                         </SectionHeaderBlock>
@@ -1173,19 +1123,14 @@ export default function StudyApp() {
                                       ).length
                                     }{" "}
                                     sources
-                                    <span className="spaced">
-                                      {cc.length} concepts
-                                    </span>
+                                    {l.slide_count ? (
+                                      <span className="spaced">
+                                        {l.slide_count} slides
+                                      </span>
+                                    ) : null}
                                   </small>
                                 </span>
-                                <span>
-                                  {
-                                    cc.filter(
-                                      (c) => c.mastery.estimate !== null,
-                                    ).length
-                                  }{" "}
-                                  assessed
-                                </span>
+                                <span>{l.attempt_count || 0} answers</span>
                                 <CaretRightIcon />
                               </button>
                             );
@@ -1216,8 +1161,8 @@ export default function StudyApp() {
                                   key={c.id}
                                   onClick={() =>
                                     go({
-                                      view: "concept",
-                                      concept: c.id,
+                                      view: "practice",
+                                      concept: undefined,
                                       lecture: c.lecture_id,
                                     })
                                   }

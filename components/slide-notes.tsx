@@ -1,12 +1,18 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { ChatCircleIcon, LightningIcon, StopIcon } from "@phosphor-icons/react";
+import {
+  BookmarkSimpleIcon,
+  ChatCircleIcon,
+  LightningIcon,
+  StopIcon,
+} from "@phosphor-icons/react";
 import {
   api,
   Button,
   Empty,
   Field,
   InlineInfoBlock,
+  IconButton,
   Loading,
   Markdown,
   SectionHeaderBlock,
@@ -14,6 +20,12 @@ import {
   useSG,
   writeSlideNotes,
 } from "./shared";
+import {
+  LectureWorkflow,
+  LecturePracticeButton,
+  SavedLectureWork,
+} from "./lecture-workflow";
+import { bookmarkedLectures } from "@/lib/lecture-navigation";
 
 export default function SlideNotes({
   lectureId,
@@ -22,7 +34,7 @@ export default function SlideNotes({
   lectureId?: string;
   conceptId?: string;
 }) {
-  const { location, refresh, ask, go } = useSG();
+  const { data, location, refresh, ask, go, task } = useSG();
   const [plan, setPlan] = useState<any>(null),
     [selected, setSelected] = useState<string[]>([]),
     [writing, setWriting] = useState(false),
@@ -145,14 +157,43 @@ export default function SlideNotes({
   const saved = plan.pages.filter(
     (page: any) => page.annotation || drafts[page.id]?.saved,
   ).length;
+  const bookmarks = bookmarkedLectures(data, location.course);
   return (
     <div className="slide-notes">
+      {!conceptId && <LectureWorkflow lectureId={lectureId} active="notes" />}
       {conceptId ? (
         <SectionHeaderBlock>Original slides and annotations</SectionHeaderBlock>
       ) : (
         <TitleBlock
-          title={`${plan.lectureTitle}: annotated slides`}
-          description={`${plan.pages.length} original slides in page order`}
+          title={plan.lectureTitle}
+          description={`Official lecture notes. ${plan.pages.length} original slides in page order.`}
+          actions={
+            <div className="actions wrap">
+              <LecturePracticeButton lectureId={lectureId} />
+              <IconButton
+                label={
+                  bookmarks.includes(lectureId)
+                    ? "Remove lecture bookmark"
+                    : "Bookmark lecture notes"
+                }
+                onClick={() =>
+                  task(async () => {
+                    await api("preference", {
+                      key: `lectureBookmarks:${location.course}`,
+                      value: bookmarks.includes(lectureId)
+                        ? bookmarks.filter((id) => id !== lectureId)
+                        : [...bookmarks, lectureId],
+                    });
+                    await refresh();
+                  })
+                }
+              >
+                <BookmarkSimpleIcon
+                  weight={bookmarks.includes(lectureId) ? "fill" : "regular"}
+                />
+              </IconButton>
+            </div>
+          }
         />
       )}
       <p>
@@ -317,24 +358,6 @@ export default function SlideNotes({
                 <pre className="source-excerpt">{page.text}</pre>
               </details>
             )}
-            {page.concepts.length > 0 && (
-              <div className="metadata">
-                {page.concepts.map((concept: any) => (
-                  <button
-                    key={concept.id}
-                    onClick={() =>
-                      go({
-                        view: "concept",
-                        concept: concept.id,
-                        lecture: lectureId,
-                      })
-                    }
-                  >
-                    {concept.title}
-                  </button>
-                ))}
-              </div>
-            )}
             <div
               className="slide-annotation"
               onMouseUp={() => {
@@ -362,6 +385,17 @@ export default function SlideNotes({
           </article>
         );
       })}
+      {!conceptId && (
+        <>
+          <SectionHeaderBlock>Practice this lecture</SectionHeaderBlock>
+          <p>
+            Start with three short questions. Your answers guide focused
+            follow-ups.
+          </p>
+          <LecturePracticeButton lectureId={lectureId} />
+          <SavedLectureWork lectureId={lectureId} />
+        </>
+      )}
     </div>
   );
 }

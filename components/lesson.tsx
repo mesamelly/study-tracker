@@ -30,6 +30,7 @@ import { GradientPlayground } from "./playground";
 import { skillLabels, type Skill } from "@/lib/types";
 import { separateLessonExercises } from "@/lib/lesson-content";
 import SlideNotes from "./slide-notes";
+import { LecturePracticeButton } from "./lecture-workflow";
 export default function Lesson() {
   const { data, location, task, busy, refresh, go, ask, openModal, setNotice } =
     useSG();
@@ -42,6 +43,7 @@ export default function Lesson() {
       source.lecture_id === c?.lecture_id &&
       source.status === "ready",
   );
+  const isReference = location.view === "reference";
   const [tab, setTab] = useState("Learn"),
     [selected, setSelected] = useState(""),
     [notes, setNotes] = useState<any[]>([]),
@@ -69,13 +71,13 @@ export default function Lesson() {
     };
   }, [c?.id]);
   useEffect(() => {
-    setTab(hasSlides ? "Slides and notes" : "Learn");
+    setTab(hasSlides && !isReference ? "Slides and notes" : "Learn");
     setSelected("");
     setEdit(false);
     setNote("");
     if (c)
       api("notes", { courseId: course.id, conceptId: c.id }).then(setNotes);
-  }, [c?.id, hasSlides]);
+  }, [c?.id, hasSlides, isReference]);
   if (!c)
     return (
       <Empty title="Concept not found">
@@ -177,7 +179,7 @@ export default function Lesson() {
       c.lesson ? "Writing a new lesson revision" : "Writing your lesson",
     );
   const tabs = [
-    ...(hasSlides ? ["Slides and notes"] : []),
+    ...(hasSlides && !isReference ? ["Slides and notes"] : []),
     "Learn",
     "Practice",
     "Evidence",
@@ -246,6 +248,31 @@ export default function Lesson() {
           </>
         }
       />
+      {isReference && (
+        <InlineInfoBlock>
+          <strong>Saved explanation from an earlier session</strong>
+          <p>
+            The official notes for this lecture are the main reading copy. Your
+            earlier explanation, annotations, conversations, and evidence are
+            preserved here.
+          </p>
+          <div className="actions wrap">
+            <Button
+              onClick={() =>
+                go({
+                  view: "lecture",
+                  lecture: c.lecture_id,
+                  concept: undefined,
+                  thread: undefined,
+                })
+              }
+            >
+              Open official notes
+            </Button>
+            <LecturePracticeButton lectureId={c.lecture_id} />
+          </div>
+        </InlineInfoBlock>
+      )}
       <div className="tabs" role="tablist" aria-label="Concept sections">
         {tabs.map((t, i) => (
           <button

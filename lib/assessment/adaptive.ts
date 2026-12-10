@@ -11,6 +11,7 @@ export type PracticeTarget = {
   difficulty: "easy" | "medium" | "hard";
 };
 export type PracticePlan = {
+  lectureId?: string;
   scope: string[];
   kind: PracticeKind;
   difficulty: PracticeDifficulty;

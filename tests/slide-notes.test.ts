@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import type { TutorProvider } from "../lib/tutor/provider";
 const directory = fs.mkdtempSync(
   path.join(os.tmpdir(), "studygraph-slide-notes-"),
@@ -316,6 +317,105 @@ test("concept annotation preserves the previous saved lesson until the full orde
     original,
   );
   assert.ok(events.some((event) => event.type === "done"));
+});
+test("official notes reuse older annotations and remain stable when assessment topics change", () => {
+  const lectureId = id(),
+    sourceId = id(),
+    conceptId = id(),
+    pageId = id(),
+    oldAnnotation = id();
+  run(
+    "INSERT INTO lectures VALUES(?,?,?,?)",
+    lectureId,
+    course,
+    "Official notes",
+    10,
+  );
+  run(
+    "INSERT INTO sources VALUES(?,?,?,?,?,?,?,?,?,?)",
+    sourceId,
+    course,
+    lectureId,
+    "official.pdf",
+    "slides",
+    "official.pdf",
+    "official-hash",
+    "ready",
+    null,
+    now(),
+  );
+  run(
+    "INSERT INTO source_pages VALUES(?,?,?,?,?,?)",
+    pageId,
+    course,
+    sourceId,
+    1,
+    "An original lecture slide about the chain rule.",
+    "original.png",
+  );
+  run(
+    "INSERT INTO concepts(id,course_id,lecture_id,title,skills,created_at) VALUES(?,?,?,?,?,?)",
+    conceptId,
+    course,
+    lectureId,
+    "Original assessment tag",
+    '["conceptual"]',
+    now(),
+  );
+  run("INSERT INTO concept_sources VALUES(?,?,?)", course, conceptId, pageId);
+  const before = buildSlidePlan(course, lectureId, { transcriptIds: [] });
+  const legacy = createHash("sha256")
+    .update(
+      JSON.stringify({
+        policyVersion: 1,
+        lecture: before.lectureTitle,
+        pages: before.orderedPages.map((page) => [
+          page.id,
+          page.text,
+          page.concepts,
+        ]),
+        transcripts: [],
+      }),
+    )
+    .digest("hex");
+  const original =
+    "A previously saved annotation explaining the original lecture slide.";
+  run(
+    "INSERT INTO slide_annotations VALUES(?,?,?,?,?,?,?)",
+    oldAnnotation,
+    course,
+    pageId,
+    legacy,
+    original,
+    JSON.stringify({ policyVersion: 1, lectureId, transcriptIds: [] }),
+    now(),
+  );
+  const adopted = buildSlidePlan(course, lectureId, { transcriptIds: [] });
+  assert.equal(adopted.annotations[pageId]!.content, original);
+  assert.equal(
+    one("SELECT content FROM slide_annotations WHERE id=?", oldAnnotation)!
+      .content,
+    original,
+  );
+  run(
+    "UPDATE concepts SET title=? WHERE id=?",
+    "Renamed assessment tag",
+    conceptId,
+  );
+  const extra = id();
+  run(
+    "INSERT INTO concepts(id,course_id,lecture_id,title,skills,created_at) VALUES(?,?,?,?,?,?)",
+    extra,
+    course,
+    lectureId,
+    "New assessment tag",
+    '["application"]',
+    now(),
+  );
+  run("INSERT INTO concept_sources VALUES(?,?,?)", course, extra, pageId);
+  const after = buildSlidePlan(course, lectureId, { transcriptIds: [] });
+  assert.equal(after.fingerprint, adopted.fingerprint);
+  assert.equal(after.annotations[pageId]!.content, original);
 });
 test.after(() => {
   sqlite.close();

@@ -52,12 +52,16 @@ export type Course = {
   source_count: number;
   assessed: number;
   mastered: number;
+  attempt_count: number;
+  practised_lecture_count: number;
 };
 export type Lecture = {
   id: string;
   course_id: string;
   title: string;
   position: number;
+  slide_count?: number;
+  attempt_count?: number;
 };
 export type Concept = {
   id: string;
@@ -95,6 +99,7 @@ export type Conversation = {
   kind?: string;
 };
 export type Snapshot = {
+  savedReferences?: { id: string; title: string; lecture_id: string }[];
   courses: Course[];
   lectures: Lecture[];
   concepts: Concept[];
