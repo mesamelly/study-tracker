@@ -770,6 +770,51 @@ try {
     .getByText("Saved annotation", { exact: true })
     .first()
     .waitFor();
+  // Reproduce a broken HTTP JSON frame without calling any external provider.
+  await slidePage.route("**/api/lecture-notes", (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "application/x-ndjson",
+      body:
+        JSON.stringify({
+          type: "annotation",
+          pageId: slides.pages[0],
+          markdown: "Unfinished test annotation",
+          saved: false,
+          elapsedSeconds: 1,
+        }) +
+        "\n" +
+        JSON.stringify({
+          type: "annotation",
+          markdown: "x".repeat(30000),
+        }).slice(0, 25653),
+    }),
+  );
+  await slidePage
+    .getByRole("button", { name: "Annotate remaining slides", exact: true })
+    .click();
+  await slidePage
+    .getByRole("alert")
+    .filter({ hasText: "The lesson connection was interrupted" })
+    .waitFor();
+  await slidePage
+    .getByText("Saved annotation", { exact: true })
+    .nth(2)
+    .waitFor();
+  assert.equal(
+    await slidePage
+      .getByText("Unfinished test annotation", { exact: true })
+      .count(),
+    0,
+  );
+  assert.equal(
+    await slidePage.getByText(/Unterminated string in JSON/).count(),
+    0,
+  );
+  await slidePage.unroute("**/api/lecture-notes");
+  checks.push(
+    "Interrupted annotation JSON displays resumable feedback and restores saved notes without committing partial text",
+  );
   await slidePage
     .getByRole("button", { name: "Annotate remaining slides", exact: true })
     .click();

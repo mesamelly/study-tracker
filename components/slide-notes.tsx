@@ -133,6 +133,12 @@ export default function SlideNotes({
             : String(error),
         );
         await load(selected).catch(() => {});
+        if (controller.current === abort)
+          setDrafts((previous) =>
+            Object.fromEntries(
+              Object.entries(previous).filter(([, draft]) => draft.saved),
+            ),
+          );
       }
     } finally {
       if (controller.current === abort) {

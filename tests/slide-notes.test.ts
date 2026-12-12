@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type { TutorProvider } from "../lib/tutor/provider";
+import { JsonStreamError } from "../lib/json-lines";
 const directory = fs.mkdtempSync(
   path.join(os.tmpdir(), "studygraph-slide-notes-"),
 );
@@ -254,6 +255,128 @@ test("changed transcript content invalidates cached annotations without removing
     ),
   );
   assert.equal(all("SELECT id FROM slide_annotations").length, before);
+});
+test("a truncated provider batch retries once, without regenerating saved slides or committing drafts", async () => {
+  const plan = buildSlidePlan(course, lecture);
+  // Keep four cached slides; only the final two require generation.
+  run(
+    "DELETE FROM slide_annotations WHERE fingerprint=? AND page_id IN (?,?)",
+    plan.fingerprint,
+    pageIds[4],
+    pageIds[5],
+  );
+  const previous = all(
+    "SELECT * FROM slide_annotations WHERE course_id=? ORDER BY rowid",
+    course,
+  );
+  plan.annotations[pageIds[4]] = null;
+  plan.annotations[pageIds[5]] = null;
+  let calls = 0;
+  const events = [];
+  const interrupted: TutorProvider = {
+    name: "test-only interrupted stream",
+    async *stream(request) {
+      calls++;
+      assert.ok(!request.prompt.includes(`"pageId":"${pageIds[0]}"`));
+      if (calls === 1) {
+        yield {
+          type: "text",
+          text: `<!-- slide:${pageIds[4]} -->\nAn unfinished annotation must never be stored.`,
+        };
+        throw new SyntaxError(
+          "Unterminated string in JSON at position 25653 (line 1 column 25654)",
+        );
+      }
+      assert.deepEqual(
+        all(
+          "SELECT * FROM slide_annotations WHERE course_id=? ORDER BY rowid",
+          course,
+        ),
+        previous,
+      );
+      yield* engine().stream(request);
+    },
+  };
+  for await (const event of streamSlideNotes(plan, undefined, interrupted))
+    events.push(event);
+  assert.equal(calls, 2);
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === "status" &&
+        event.text.includes("Retrying slides 5, 6 once"),
+    ),
+  );
+  assert.ok(
+    events.some(
+      (event) =>
+        event.type === "annotation" && !event.saved && event.markdown === "",
+    ),
+  );
+  const after = all(
+    "SELECT * FROM slide_annotations WHERE course_id=? ORDER BY rowid",
+    course,
+  );
+  assert.equal(after.length, previous.length + 2);
+  assert.deepEqual(after.slice(0, previous.length), previous);
+  assert.ok(
+    after.every((row) => !row.content.includes("unfinished annotation")),
+  );
+});
+test("repeated stream failures stop after one retry and release the lecture lock", async () => {
+  const plan = buildSlidePlan(course, lecture);
+  const before = all("SELECT * FROM slide_annotations");
+  let calls = 0;
+  const broken: TutorProvider = {
+    name: "test-only broken stream",
+    async *stream() {
+      calls++;
+      throw new JsonStreamError("incomplete", "Test stream");
+    },
+  };
+  await assert.rejects(async () => {
+    for await (const _ of streamSlideNotes(plan, undefined, broken, true)) {
+    }
+  }, /interrupted again.*Completed slide annotations are saved/);
+  assert.equal(calls, 2);
+  assert.deepEqual(all("SELECT * FROM slide_annotations"), before);
+  // A later request can run normally, reusing its saved cache.
+  for await (const _ of streamSlideNotes(
+    buildSlidePlan(course, lecture),
+    undefined,
+    engine(),
+  )) {
+  }
+});
+test("user cancellation and credential failures never retry annotation generation", async () => {
+  const plan = buildSlidePlan(course, lecture);
+  for (const cancel of [false, true]) {
+    const abort = new AbortController();
+    let calls = 0;
+    const stopped: TutorProvider = {
+      name: "test-only stopped stream",
+      async *stream() {
+        calls++;
+        if (cancel) abort.abort();
+        throw cancel
+          ? new JsonStreamError("incomplete", "Test stream")
+          : new Error("Sign in to Codex");
+      },
+    };
+    await assert.rejects(
+      async () => {
+        for await (const _ of streamSlideNotes(
+          plan,
+          abort.signal,
+          stopped,
+          true,
+        )) {
+        }
+      },
+      cancel ? { name: "AbortError" } : /Sign in to Codex/,
+    );
+    assert.equal(calls, 1);
+  }
 });
 test("annotations reject missing/reordered slides and citations outside selected sources", async () => {
   const plan = buildSlidePlan(course, lecture);

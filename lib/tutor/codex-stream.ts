@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { once } from "node:events";
 import { z } from "zod";
+import { JsonStreamError, readJsonLines } from "../json-lines";
 import type { ProviderEvent, ProviderRequest } from "./provider";
 
 export function tomlValue(value: unknown): string {
@@ -37,7 +37,6 @@ export async function* streamCodex(
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
   });
-  const lines = createInterface({ input: child.stdout });
   let failure: Error | undefined;
   let completed = false;
   let threadId = "";
@@ -53,7 +52,7 @@ export async function* streamCodex(
   child.stderr.resume(); // Never forward process diagnostics or account configuration to the client.
   child.on("error", (error) => {
     failure = new Error(`Could not start Codex streaming: ${error.message}`);
-    lines.close();
+    child.stdout.destroy();
   });
   child.stdin.on("error", (error) => {
     if (!completed && !request.signal?.aborted) failure = error;
@@ -66,7 +65,7 @@ export async function* streamCodex(
     if (threadId && turnId)
       send({ id: 4, method: "turn/interrupt", params: { threadId, turnId } });
     child.stdin.end();
-    lines.close();
+    child.stdout.destroy();
   };
   request.signal?.addEventListener("abort", stop, { once: true });
   try {
@@ -82,10 +81,11 @@ export async function* streamCodex(
         capabilities: { experimentalApi: true },
       },
     });
-    for await (const line of lines) {
+    for await (const message of readJsonLines(
+      child.stdout,
+      "The tutor connection",
+    )) {
       request.signal?.throwIfAborted();
-      if (!line.trim()) continue;
-      const message = JSON.parse(line);
       if (message.error)
         throw new Error(
           message.error.message || "Codex streaming request failed",
@@ -230,13 +230,25 @@ export async function* streamCodex(
     request.signal?.throwIfAborted();
     if (failure) throw failure;
     if (!completed)
-      throw new Error("The Codex streaming connection ended before completion");
+      throw new JsonStreamError("disconnected", "The tutor connection");
     if (!lastText)
       throw new Error("Codex completed without returning lesson text");
+  } catch (error) {
+    request.signal?.throwIfAborted();
+    if (failure) throw failure;
+    if (
+      error instanceof Error &&
+      "code" in error &&
+      ["ERR_STREAM_PREMATURE_CLOSE", "ECONNRESET", "EPIPE"].includes(
+        String(error.code),
+      )
+    )
+      throw new JsonStreamError("disconnected", "The tutor connection");
+    throw error;
   } finally {
     request.signal?.removeEventListener("abort", stop);
     child.stdin.end();
-    lines.close();
+    child.stdout.destroy();
     const closed = await Promise.race([
       exited,
       new Promise<false>((resolve) => setTimeout(() => resolve(false), 1500)),

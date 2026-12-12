@@ -16,6 +16,7 @@ import { cite, validateCitations } from "../retrieval";
 import { learningText } from "../retrieval/source-text";
 import { provider, type TutorProvider } from "./provider";
 import { notesTimeoutMs } from "./timeouts";
+import { isJsonStreamError } from "../json-lines";
 
 type Page = {
   id: string;
@@ -374,30 +375,60 @@ export async function* streamSlideNotes(
         completed: contents.size,
         total: plan.pages.length,
       };
-      let text = "",
-        lastSent = 0;
-      for await (const event of engine.stream({
-        courseId: plan.courseId,
-        prompt,
-        signal: combined,
-        incremental: true,
-        readOnlyTools: true,
-      })) {
-        combined.throwIfAborted();
-        if (event.type === "status")
+      let text = "";
+      for (let attempt = 0; ; attempt++) {
+        text = "";
+        let lastSent = 0;
+        try {
+          for await (const event of engine.stream({
+            courseId: plan.courseId,
+            prompt,
+            signal: combined,
+            incremental: true,
+            readOnlyTools: true,
+          })) {
+            combined.throwIfAborted();
+            if (event.type === "status")
+              yield {
+                type: "status",
+                text: event.text,
+                completed: contents.size,
+                total: plan.pages.length,
+              };
+            if (event.type === "text") {
+              text = event.text;
+              if (Date.now() - lastSent >= 200) {
+                for (const [pageId, markdown] of splitSlideAnnotations(
+                  text,
+                  batch,
+                ))
+                  yield { type: "annotation", pageId, markdown, saved: false };
+                lastSent = Date.now();
+              }
+            }
+          }
+          break;
+        } catch (error) {
+          combined.throwIfAborted();
+          if (!isJsonStreamError(error)) throw error;
+          // Never commit or reuse an interrupted batch's partial output.
+          for (const page of batch)
+            yield {
+              type: "annotation",
+              pageId: page.id,
+              markdown: "",
+              saved: false,
+            };
+          if (attempt >= 1)
+            throw new Error(
+              "The tutor connection was interrupted again. Completed slide annotations are saved. Choose Annotate remaining slides to resume.",
+            );
           yield {
             type: "status",
-            text: event.text,
+            text: `The tutor connection was interrupted. Retrying slides ${batch.map((page) => page.page).join(", ")} once; completed slides are saved.`,
             completed: contents.size,
             total: plan.pages.length,
           };
-        if (event.type === "text") {
-          text = event.text;
-          if (Date.now() - lastSent >= 200) {
-            for (const [pageId, markdown] of splitSlideAnnotations(text, batch))
-              yield { type: "annotation", pageId, markdown, saved: false };
-            lastSent = Date.now();
-          }
         }
       }
       combined.throwIfAborted();

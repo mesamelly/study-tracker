@@ -19,6 +19,7 @@ import rehypeKatex from "rehype-katex";
 import { GradientPlayground, playgroundSchema } from "./playground";
 import type { Snapshot } from "@/lib/types";
 import type { LessonEvent } from "@/lib/tutor/generation";
+import { streamNotes } from "@/lib/notes-stream";
 import {
   mathPipeToken,
   normalizeMath,
@@ -107,52 +108,6 @@ export async function writeSlideNotes(
   signal: AbortSignal,
 ) {
   return streamNotes("/api/lecture-notes", payload, onEvent, signal);
-}
-async function streamNotes(
-  endpoint: string,
-  payload: unknown,
-  onEvent: (event: any) => void,
-  signal: AbortSignal,
-) {
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-    signal,
-  });
-  if (!response.ok)
-    throw new Error(
-      (await response.json()).error || "Lesson generation failed",
-    );
-  if (!response.body) throw new Error("The lesson stream is unavailable");
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value, { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-      if (done && buffer) {
-        lines.push(buffer);
-        buffer = "";
-      }
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        const event = JSON.parse(line);
-        if (event.type === "error") throw new Error(event.error);
-        onEvent(event);
-        if (event.type === "done") return event.markdown as string;
-      }
-      if (done)
-        throw new Error(
-          "The lesson connection ended before completion. Your saved lesson has been preserved.",
-        );
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
 }
 export type Location = {
   course?: string;
