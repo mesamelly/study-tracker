@@ -2123,3 +2123,92 @@ button.primary:hover:not(:disabled) {
 .saved-lecture-work .button {
   margin: 6px 8px 6px 0;
 }
+.knowledge-profile {
+  margin: 24px 0;
+}
+.knowledge-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 16px 0;
+}
+.knowledge-filters .button {
+  font-size: 0.75rem;
+  padding: 4px 8px;
+  min-height: 32px;
+}
+.knowledge-filters [aria-pressed="true"] {
+  background: var(--sg-selected);
+  border-color: var(--sg-accent);
+}
+.knowledge-finding {
+  border: 1px solid var(--sg-border);
+  margin: 8px 0;
+  padding: 12px;
+}
+.knowledge-finding summary {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  align-items: baseline;
+  cursor: pointer;
+  font-size: 0.875rem;
+}
+.knowledge-finding summary > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.knowledge-finding summary strong,
+.knowledge-finding summary small {
+  display: block;
+}
+.knowledge-finding[open] summary {
+  margin-bottom: 16px;
+}
+.knowledge-state {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  color: var(--sg-muted);
+}
+.knowledge-state[data-state="needs_practice"] {
+  color: var(--sg-danger);
+}
+.knowledge-state[data-state="possible_gap"] {
+  color: var(--sg-warning);
+}
+.knowledge-state[data-state="strength"] {
+  color: var(--sg-success);
+}
+.knowledge-evidence {
+  padding: 12px;
+  margin: 12px 0;
+  background: var(--sg-info-bg);
+  border-left: 3px solid var(--sg-border);
+}
+.knowledge-levels {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 12px 0;
+  font-size: 0.8125rem;
+}
+.knowledge-levels th,
+.knowledge-levels td {
+  text-align: left;
+  padding: 6px 10px;
+  border: 1px solid var(--sg-border);
+}
+.knowledge-levels caption {
+  text-align: left;
+  margin-bottom: 6px;
+  color: var(--sg-muted);
+}
+.knowledge-evidence p,
+.knowledge-finding > p {
+  font-size: 0.875rem;
+}
+@media (max-width: 600px) {
+  .knowledge-finding summary {
+    flex-direction: column;
+    gap: 4px;
+  }
+}

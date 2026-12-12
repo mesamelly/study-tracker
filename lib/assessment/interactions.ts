@@ -26,14 +26,26 @@ export function skipPracticeQuestion(
   )
     throw new Error("This answer has already been submitted.");
   const state = JSON.parse(session.practice_state);
+  if (state.unsure?.[questionId]) return publicSession(courseId, sessionId);
+  const diagnostic =
+    JSON.parse(session.practice_plan).diagnosticVersion === 2 &&
+    session.practice_kind === "diagnostic";
+  if (
+    diagnostic &&
+    JSON.parse(session.question_ids)[state.index || 0] !== questionId
+  )
+    throw new Error("Choose uncertainty for the current diagnostic question");
   state.unsure = { ...state.unsure, [questionId]: true };
+  state.uncertaintyAt = { ...state.uncertaintyAt, [questionId]: now() };
   run(
     "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
     JSON.stringify(state),
     sessionId,
   );
   // Self-reported uncertainty is saved without inventing an incorrect attempt.
-  return expose(courseId, sessionId, questionId, "solution");
+  return diagnostic
+    ? publicSession(courseId, sessionId)
+    : expose(courseId, sessionId, questionId, "solution");
 }
 
 export function advancePractice(courseId: string, sessionId: string) {

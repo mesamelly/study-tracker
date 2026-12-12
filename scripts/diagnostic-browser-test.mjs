@@ -1,0 +1,369 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { spawn, spawnSync } from "node:child_process";
+import { chromium } from "@playwright/test";
+import AxeBuilder from "@axe-core/playwright";
+const cwd = process.cwd(),
+  root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "studygraph-diagnostic-browser-"),
+  );
+const env = {
+  ...process.env,
+  STUDYGRAPH_DATA_DIR: root,
+  STUDYGRAPH_PROVIDER: "openai",
+  OPENAI_API_KEY: "",
+};
+const url = "http://127.0.0.1:3102",
+  errors = [],
+  checks = [],
+  violations = [];
+let browser, server, page;
+function launch() {
+  server = spawn(
+    process.execPath,
+    [
+      "node_modules/next/dist/bin/next",
+      "start",
+      "--hostname",
+      "127.0.0.1",
+      "--port",
+      "3102",
+    ],
+    { cwd, env, stdio: "ignore" },
+  );
+}
+async function ready() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(url)).ok) return;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  throw Error("Diagnostic test server did not start");
+}
+async function action(action, payload) {
+  const response = await fetch(url + "/api/action", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action, payload }),
+  });
+  const result = await response.json();
+  assert.ok(response.ok, result.error);
+  return result.data;
+}
+async function audit(name) {
+  const result = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa"])
+    .analyze();
+  violations.push(
+    ...result.violations.map((v) => ({
+      screen: name,
+      id: v.id,
+      targets: v.nodes.map((n) => n.target),
+    })),
+  );
+}
+await fs.mkdir("artifacts", { recursive: true });
+try {
+  const seed = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+import {id,now,run,one} from './lib/db/index.ts';
+import {createCourse} from './lib/store.ts';
+import {ingestBuffer} from './lib/ingest.ts';
+import {saveCheckInventory} from './lib/assessment/knowledge.ts';
+import {screeningPlan} from './lib/assessment/diagnostic.ts';
+import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';
+const course=createCourse({title:'Diagnostic test course',code:'Test'}),other=createCourse({title:'Independent course'}),lecture=id();
+run('INSERT INTO lectures VALUES(?,?,?,?)',lecture,course,'Lecture 1: Chain rule',0);
+const concepts=Array.from({length:6},(_,i)=>{const cid=id();run('INSERT INTO concepts(id,course_id,lecture_id,title,skills,created_at) VALUES(?,?,?,?,?,?)',cid,course,lecture,'Derivative topic '+(i+1),'["conceptual","application"]',now());return cid;});
+const source=await ingestBuffer(course,'derivative-notes.md',Buffer.from('Local derivatives multiply along a path. Contributions add where paths meet. For local factors 2 and 3, the product is 6.'),lecture);
+const page=one('SELECT id FROM source_pages WHERE source_id=?',source.id).id;
+for(const cid of concepts)run('INSERT INTO concept_sources VALUES(?,?,?)',course,cid,page);
+const checks=saveCheckInventory(course,concepts,{checks:concepts.flatMap((conceptId,i)=>[
+ {key:'identify-'+i,conceptId,title:'Identify local derivative factors '+(i+1),description:'Distinguish the individual local derivative factors before composing them.',skill:'conceptual',pageIds:[page],prerequisites:[]},
+ {key:'calculate-'+i,conceptId,title:'Compute the local derivative product '+(i+1),description:'Calculate the product of two local derivatives along one computation path.',skill:'application',pageIds:[page],prerequisites:['identify-'+i]}
+])});
+const citation='[Notes](/?course='+course+'&view=sources&source='+source.id+'&page=1)';
+function question(check,level,purpose,constructed){return saveQuestion(course,{knowledgeId:check.id,purpose,prompt:'For local derivative factors 2 and 3, what is their product?',conceptIds:[check.concept_id],format:constructed?'numerical':'single_select',difficulty:level,family:id(),options:constructed?[]:['6','5','1'],solution:'Multiply the local derivatives: 2 times 3 equals 6.',rubric:[{id:'core',description:'Compute the local derivative product',points:1,conceptId:check.concept_id,skill:check.skill}],hints:['Multiply the two factors.'],citations:[citation],numericAnswer:constructed?6:null,tolerance:constructed?0:null,unit:null,correctOptions:constructed?[]:[0],focus:check.title,expectedResponse:constructed?'one_value':'choice'});}
+const plan=screeningPlan(course,concepts,lecture);
+const questions=plan.targets.map(target=>question(checks.find(c=>c.id===target.knowledgeId),target.difficulty,'screen',target.responseStyle==='constructed'));
+const session=createAssessment(course,questions,'learning',undefined,plan);
+// Only the isolated test database contains these fixture questions. A real
+// provider is deliberately unavailable, so accidental generation fails visibly.
+for(const check of checks)for(const purpose of ['isolate','prerequisite','confirm','apply'])for(const level of ['easy','medium','hard'])for(const constructed of [true,false])for(let i=0;i<6;i++)question(check,level,purpose,constructed);
+console.log(JSON.stringify({course,other,lecture,session}));
+`,
+    ],
+    { cwd, env, encoding: "utf8" },
+  );
+  assert.equal(seed.status, 0, seed.stderr);
+  const fixture = JSON.parse(seed.stdout);
+  launch();
+  await ready();
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 1000 },
+  });
+  page = await context.newPage();
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.goto(
+    url +
+      "/?view=practice&course=" +
+      fixture.course +
+      "&lecture=" +
+      fixture.lecture +
+      "&session=" +
+      fixture.session,
+  );
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  for (let index = 0; index < 10; index++) {
+    await page
+      .getByRole("heading", { name: "Question " + (index + 1), exact: true })
+      .waitFor();
+    const session = await action("assessment", {
+        courseId: fixture.course,
+        sessionId: fixture.session,
+      }),
+      q = session.questions[index];
+    assert.equal(q.solution, null);
+    assert.equal(q.feedback, null);
+    assert.equal(session.knowledgeProfile, null);
+    assert.equal(session.insights, null);
+    if (index === 2) {
+      await page
+        .getByRole("button", { name: "I’m not sure", exact: true })
+        .click();
+    } else {
+      const correct = index !== 1 && index !== 4;
+      if (q.format === "numerical")
+        await page
+          .getByLabel("Your answer", { exact: true })
+          .fill(correct ? "6" : "5");
+      else
+        await page
+          .getByRole("radio", { name: correct ? "6" : "5", exact: true })
+          .check();
+      if (index === 6) {
+        await page.waitForTimeout(800);
+        await page.reload();
+        await page
+          .getByRole("heading", { name: "Question 7", exact: true })
+          .waitFor();
+        if (q.format === "numerical")
+          assert.equal(
+            await page.getByLabel("Your answer", { exact: true }).inputValue(),
+            correct ? "6" : "5",
+          );
+      }
+      await page
+        .getByLabel("Confidence (optional)", { exact: true })
+        .selectOption(index === 0 ? "1" : "3");
+      await page
+        .getByRole("button", { name: "Submit answer", exact: true })
+        .click();
+      await page
+        .getByText(
+          "Answer saved. Feedback is held until the diagnostic ends.",
+          { exact: true },
+        )
+        .waitFor();
+    }
+    assert.equal(
+      await page.getByText("Reference solution", { exact: true }).count(),
+      0,
+    );
+    if (index === 0) {
+      const snapshot = await action("snapshot", { courseId: fixture.course });
+      assert.equal(snapshot.attempts.length, 0);
+      const blocked = await fetch(url + "/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "expose",
+          payload: {
+            courseId: fixture.course,
+            sessionId: fixture.session,
+            questionId: q.id,
+            kind: "solution",
+          },
+        }),
+      });
+      assert.equal(blocked.status, 400);
+    }
+    if (index < 9)
+      await page
+        .getByRole("button", {
+          name: index >= 5 ? "Next diagnostic check" : "Next question",
+          exact: true,
+        })
+        .click();
+  }
+  await page
+    .getByRole("button", { name: "See my knowledge profile", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  const completed = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: fixture.session,
+  });
+  assert.equal(completed.questions.length, 10);
+  assert.equal(completed.status, "completed");
+  assert.ok(completed.knowledgeProfile.some((c) => c.state === "untested"));
+  assert.equal(completed.questions.filter((q) => q.submitted).length, 9);
+  assert.equal(completed.practiceState.preparationError, null);
+  checks.push(
+    "Six mixed-difficulty checks followed by four answer-dependent checks, hidden feedback, uncertainty without failure and restart-safe draft/position",
+  );
+  for (const theme of ["light", "dark"]) {
+    await page.getByLabel("Appearance", { exact: true }).selectOption(theme);
+    await page.screenshot({
+      path: "artifacts/knowledge-profile-" + theme + ".png",
+      fullPage: true,
+    });
+    await audit(theme);
+  }
+  await page.locator(".knowledge-finding summary").first().click();
+  await page
+    .getByRole("heading", { name: "Supporting evidence", exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: "artifacts/knowledge-evidence-dark.png",
+    fullPage: true,
+  });
+  await page
+    .getByRole("button", { name: "Practise this ability", exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole("heading", { name: "Focused practice", exact: true })
+    .waitFor();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  const focusedId = new URL(page.url()).searchParams.get("session"),
+    focused = await action("assessment", {
+      courseId: fixture.course,
+      sessionId: focusedId,
+    });
+  assert.equal(
+    new Set(focused.practicePlan.targets.map((t) => t.knowledgeId)).size,
+    1,
+  );
+  assert.ok(
+    focused.questions.every(
+      (q) => !completed.questions.some((old) => old.id === q.id),
+    ),
+  );
+  if (focused.questions[0].format === "numerical")
+    await page.getByLabel("Your answer", { exact: true }).fill("6");
+  else await page.getByRole("radio", { name: "6", exact: true }).check();
+  await page
+    .getByRole("button", { name: "Submit answer", exact: true })
+    .click();
+  await page.getByText("Reference solution", { exact: true }).waitFor();
+  await page
+    .getByRole("button", { name: "Ask about this solution", exact: true })
+    .click();
+  await page.getByLabel("Ask your tutor", { exact: true }).waitFor();
+  await page.waitForFunction(() =>
+    document
+      .querySelector("#tutor-draft")
+      ?.value.includes("Please explain the solution"),
+  );
+  checks.push(
+    "Specific findings show original evidence and citations; focused practice uses fresh questions for the chosen ability and supports solution discussions",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  const closeTutor = page.getByRole("button", {
+    name: "Collapse AI tutor",
+    exact: true,
+  });
+  if (await closeTutor.isVisible()) await closeTutor.click();
+  const closeExplorer = page.getByRole("button", {
+    name: "Collapse course explorer",
+    exact: true,
+  });
+  if (await closeExplorer.isVisible()) await closeExplorer.click();
+  await page.goto(
+    url +
+      "/?view=practice&course=" +
+      fixture.course +
+      "&lecture=" +
+      fixture.lecture +
+      "&session=" +
+      fixture.session,
+  );
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth > innerWidth,
+    ),
+    false,
+  );
+  await page.screenshot({
+    path: "artifacts/knowledge-profile-mobile.png",
+    fullPage: true,
+  });
+  checks.push("Knowledge findings remain usable at 390px width");
+  await browser.close();
+  browser = null;
+  server.kill("SIGTERM");
+  await new Promise((r) => server.once("exit", r));
+  launch();
+  await ready();
+  const restored = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: fixture.session,
+  });
+  assert.equal(restored.questions.length, 10);
+  assert.equal(restored.status, "completed");
+  assert.deepEqual(
+    restored.questions.map((q) => q.answer),
+    completed.questions.map((q) => q.answer),
+  );
+  const other = await action("knowledgeProfile", {
+    courseId: fixture.other,
+    conceptIds: [],
+  });
+  assert.deepEqual(other, []);
+  checks.push(
+    "Server restart preserves ability-level evidence, solutions and assessment history with course isolation",
+  );
+  assert.deepEqual(errors, []);
+  assert.deepEqual(violations, []);
+  await fs.writeFile(
+    "artifacts/diagnostic-browser-report.json",
+    JSON.stringify({ checks, errors, violations }, null, 2),
+  );
+  console.log(JSON.stringify({ checks, errors, violations }, null, 2));
+} catch (error) {
+  if (page && !page.isClosed()) {
+    await page.screenshot({
+      path: "artifacts/diagnostic-browser-failure.png",
+      fullPage: true,
+    });
+    await fs.writeFile(
+      "artifacts/diagnostic-browser-failure.txt",
+      page.url() + "\n" + (await page.locator("body").innerText()),
+    );
+  }
+  throw error;
+} finally {
+  if (browser) await browser.close();
+  if (server && !server.killed) server.kill("SIGTERM");
+  await fs.rm(root, { recursive: true, force: true });
+}

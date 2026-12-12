@@ -11,6 +11,7 @@
     "db:init": "node --import tsx scripts/init.ts",
     "import": "node --import tsx scripts/import.ts",
     "test:browser": "node scripts/browser-test.mjs",
+    "test:diagnostic-browser": "node scripts/diagnostic-browser-test.mjs",
     "format": "prettier --write app components lib scripts tests docs README.md SPEC.md"
   },
   "dependencies": {

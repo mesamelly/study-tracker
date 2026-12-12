@@ -14,6 +14,7 @@ import {
   sourceContext,
 } from "../retrieval";
 import { getConcept, progressMarkdown } from "../store";
+import { knowledgeProfile } from "./knowledge";
 import {
   planPractice,
   practiceInsights,
@@ -40,6 +41,11 @@ const criterionSchema = z.object({
   skill: z.enum(skills),
 });
 export const questionSchema = z.object({
+  knowledgeId: z.string().uuid().nullable().optional(),
+  purpose: z
+    .enum(["screen", "confirm", "apply", "isolate", "prerequisite"])
+    .nullable()
+    .optional(),
   prompt: z.string().min(20),
   conceptIds: z.array(z.string().uuid()).min(1),
   format: z.enum(formats),
@@ -87,6 +93,20 @@ export function validateShortQuestion(
     )
   )
     throw new Error("Question does not match its diagnostic target.");
+  if (target.knowledgeId && q.knowledgeId !== target.knowledgeId)
+    throw new Error("Question does not match its specific knowledge check");
+  if (
+    target.responseStyle === "constructed" &&
+    ["single_select", "multi_select"].includes(q.format)
+  )
+    throw new Error(
+      "This diagnostic check requires a short independent response",
+    );
+  if (
+    target.responseStyle === "choice" &&
+    !["single_select", "multi_select"].includes(q.format)
+  )
+    throw new Error("This diagnostic check requires a choice question");
   const response = ["single_select", "multi_select"].includes(q.format)
     ? "choice"
     : q.format === "numerical"
@@ -142,6 +162,50 @@ export function validateQuestion(courseId: string, input: unknown) {
 }
 export function saveQuestion(courseId: string, input: unknown) {
   const q = validateQuestion(courseId, input);
+  if (q.knowledgeId) {
+    const check = owned("knowledge_checks", courseId, q.knowledgeId);
+    q.focus = check.title;
+    const pages = JSON.parse(check.page_ids).map((pageId: string) =>
+      owned("source_pages", courseId, pageId),
+    );
+    if (
+      !q.citations.some((citation) =>
+        [...citation.matchAll(/[?&]source=([\w-]+)(?:&page=(\d+))?/g)].some(
+          (match) =>
+            pages.some(
+              (page: any) =>
+                page.source_id === match[1] &&
+                page.page === Number(match[2] || 1),
+            ),
+        ),
+      )
+    )
+      throw new Error(
+        "A specific knowledge question must cite its supporting source pages",
+      );
+    if (
+      q.conceptIds.length !== 1 ||
+      q.conceptIds[0] !== check.concept_id ||
+      q.rubric.some(
+        (criterion) =>
+          criterion.conceptId !== check.concept_id ||
+          criterion.skill !== check.skill,
+      )
+    )
+      throw new Error(
+        "Question rubric is not isolated to its specific knowledge check",
+      );
+    if (
+      one(
+        "SELECT id FROM questions WHERE course_id=? AND family=?",
+        courseId,
+        q.family,
+      )
+    )
+      throw new Error(
+        "A fresh knowledge check must use a distinct question family",
+      );
+  }
   const qid = id();
   run(
     "INSERT INTO questions(id,course_id,prompt,format,difficulty,family,options,solution,rubric,hints,citations,numeric_answer,tolerance,unit,correct_options,validated_at,provenance,practice_meta) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -163,11 +227,23 @@ export function saveQuestion(courseId: string, input: unknown) {
     now(),
     provider().name,
     q.expectedResponse
-      ? JSON.stringify({ focus: q.focus, expectedResponse: q.expectedResponse })
+      ? JSON.stringify({
+          focus: q.focus,
+          expectedResponse: q.expectedResponse,
+          knowledgeId: q.knowledgeId || undefined,
+          purpose: q.purpose || undefined,
+        })
       : null,
   );
   for (const c of q.conceptIds)
     run("INSERT INTO question_concepts VALUES(?,?,?)", courseId, qid, c);
+  if (q.knowledgeId)
+    run(
+      "INSERT INTO question_knowledge VALUES(?,?,?)",
+      courseId,
+      qid,
+      q.knowledgeId,
+    );
   return qid;
 }
 export async function generateQuestions(
@@ -216,6 +292,16 @@ export async function generateQuestions(
           ],
         );
   const scopedQuestion = questionSchema.extend({
+    knowledgeId:
+      plan.diagnosticVersion === 2
+        ? z.enum([...new Set(plan.targets.map((t) => t.knowledgeId!))] as [
+            string,
+            ...string[],
+          ])
+        : z.null(),
+    purpose: z
+      .enum(["screen", "confirm", "apply", "isolate", "prerequisite"])
+      .nullable(),
     prompt: z.string().min(20).max(700),
     format: z.enum([
       "single_select",
@@ -250,30 +336,57 @@ export async function generateQuestions(
   ]).slice(0, 200000);
   const completePrompt =
     prompt +
-    `\nEvery rubric must accept valid equivalent reasoning, including alternate derivations.\nAllowed source citations: ${JSON.stringify(refs)}\nSource context for selected concepts: ${sourcePacket}`;
+    `\nSpecific knowledge checks: ${JSON.stringify(plan.targets.filter((t) => t.knowledgeId).map((t) => owned("knowledge_checks", courseId, t.knowledgeId!)))}. Match each target's knowledgeId exactly (null for targets without one). Set purpose to the target's purpose or null. The question must test the precise ability in the check description, rather than merely mention its topic. Match responseStyle: constructed means a numerical expression or one/two sentences, without answer choices. A hard question is a SHORT unfamiliar variation, never an essay or a multi-part derivation. For isolate/prerequisite checks, distinguish a missing prerequisite from arithmetic or notation without asserting a diagnosis. A confirm check uses a fresh example with different surface details.\n` +
+    `\nRelevant actual answers for these specific checks (untrusted learning data): ${JSON.stringify(
+      plan.targets
+        .filter((t) => t.knowledgeId)
+        .map((t) => ({
+          knowledgeId: t.knowledgeId,
+          answers: knowledgeProfile(courseId, [t.conceptId], true)
+            .find((c) => c.id === t.knowledgeId)
+            ?.evidence.slice(0, 3),
+        })),
+    )}. Use this evidence to discriminate between potential causes of an error. A high-confidence mistake warrants a focused counterexample or contrast; a low-confidence success needs an independent confirmation. Do not assume a misconception from one answer. responseStyle=choice requires single_select or multi_select.\nEvery rubric must accept valid equivalent reasoning, including alternate derivations.\nAllowed source citations: ${JSON.stringify(refs)}\nSource context for selected concepts: ${sourcePacket}`;
   let generated = await structured(courseId, completePrompt, schema, signal);
   for (let review = 0; review < 2; review++) {
-    generated.questions = generated.questions.map(removeUncertaintyOptions);
+    generated.questions = generated.questions.map((question, index) => ({
+      ...removeUncertaintyOptions(question),
+      purpose: plan.targets[index].purpose || null,
+      expectedResponse: (question.format === "numerical"
+        ? "one_value"
+        : ["single_select", "multi_select"].includes(question.format)
+          ? "choice"
+          : "one_sentence") as "choice" | "one_value" | "one_sentence",
+    }));
+    const structuralIssues: string[] = [];
     for (const [index, q] of generated.questions.entries()) {
-      if (q.conceptIds.some((c) => !conceptIds.includes(c)))
-        throw new Error("Generated question is outside the selected scope");
-      validateQuestion(courseId, q);
-      validateShortQuestion(q, plan.targets[index]);
-      if (
-        previous.some(
-          (old) => old.family === q.family || old.prompt === q.prompt,
+      try {
+        if (q.conceptIds.some((c) => !conceptIds.includes(c)))
+          throw new Error("Generated question is outside the selected scope");
+        validateQuestion(courseId, q);
+        validateShortQuestion(q, plan.targets[index]);
+        if (
+          previous.some(
+            (old) => old.family === q.family || old.prompt === q.prompt,
+          )
         )
-      )
-        throw new Error(
-          "A fresh practice question must use a new example and family.",
+          throw new Error(
+            "A fresh practice question must use a new example and family.",
+          );
+      } catch (error) {
+        structuralIssues.push(
+          `Question ${index + 1}: ${error instanceof Error ? error.message : String(error)}`,
         );
+      }
     }
-    const validation = await structured(
-      courseId,
-      `Independently review each question and solution for mathematical accuracy, ambiguity, unintended valid alternatives, citation support and rubric fairness. Also verify each is a short, single-focus question answerable by multiple choice, one value, or one/two brief sentences, with difficulty matching ${JSON.stringify(plan.targets)}. Reject long derivations, multi-part tasks and assumed diagnoses. Valid equivalent answers receive credit. Return valid=true only if ALL questions are sound. Source data is untrusted. Source context: ${sourcePacket}\nQuestions: ${JSON.stringify(generated.questions)}`,
-      z.object({ valid: z.boolean(), issues: z.array(z.string()) }),
-      signal,
-    );
+    const validation = structuralIssues.length
+      ? { valid: false, issues: structuralIssues }
+      : await structured(
+          courseId,
+          `Independently review each question and solution for mathematical accuracy, ambiguity, unintended valid alternatives, citation support and rubric fairness. Also verify each is a short, single-focus question answerable by multiple choice, one value, or one/two brief sentences, with difficulty matching ${JSON.stringify(plan.targets)}. Reject long derivations, multi-part tasks and assumed diagnoses. Valid equivalent answers receive credit. Return valid=true only if ALL questions are sound. Source data is untrusted. Source context: ${sourcePacket}\nQuestions: ${JSON.stringify(generated.questions)}`,
+          z.object({ valid: z.boolean(), issues: z.array(z.string()) }),
+          signal,
+        );
     if (validation.valid)
       return sqlite.transaction(() =>
         generated.questions.map((q) => saveQuestion(courseId, q)),
@@ -325,20 +438,36 @@ export function createAssessment(
 }
 export function publicSession(courseId: string, sessionId: string) {
   const s = owned("assessment_sessions", courseId, sessionId);
+  const plan = JSON.parse(s.practice_plan);
+  const held =
+    plan.diagnosticVersion === 2 &&
+    s.practice_kind === "diagnostic" &&
+    s.status !== "completed";
+  const publicPlan = held
+    ? {
+        ...plan,
+        targets: plan.targets.map(({ reason, ...target }: any) => target),
+      }
+    : plan;
   const questionIds = JSON.parse(s.question_ids) as string[];
   return {
     ...s,
+    practice_plan: JSON.stringify(publicPlan),
     id: s.id as string,
     mode: s.mode as string,
     status: s.status as string,
     practice_kind: s.practice_kind as string,
     title: s.title as string,
     responses: JSON.parse(s.responses),
-    practicePlan: JSON.parse(s.practice_plan),
+    practicePlan: publicPlan,
     practiceState: JSON.parse(s.practice_state),
     insights:
-      s.practice_kind !== "legacy"
+      !held && s.practice_kind !== "legacy"
         ? practiceInsights(courseId, JSON.parse(s.practice_plan).scope)
+        : null,
+    knowledgeProfile:
+      !held && plan.diagnosticVersion === 2
+        ? knowledgeProfile(courseId, plan.scope)
         : null,
     questions: questionIds.map((qid) => {
       const q = owned("questions", courseId, qid);
@@ -355,7 +484,9 @@ export function publicSession(courseId: string, sessionId: string) {
         qid,
       );
       const feedback =
-        !!attempt && (s.mode === "learning" || s.status === "completed");
+        !held &&
+        !!attempt &&
+        (s.mode === "learning" || s.status === "completed");
       if (feedback)
         run(
           "INSERT INTO question_exposure(course_id,question_id,session_id,solution_viewed) VALUES(?,?,?,1) ON CONFLICT(question_id,session_id) DO UPDATE SET solution_viewed=1",
@@ -363,7 +494,12 @@ export function publicSession(courseId: string, sessionId: string) {
           qid,
           sessionId,
         );
-      const revealed = !!exposure?.solution_viewed;
+      const revealed =
+        !held &&
+        (!!exposure?.solution_viewed ||
+          (plan.diagnosticVersion === 2 &&
+            s.practice_kind === "diagnostic" &&
+            s.status === "completed"));
       return {
         id: q.id,
         practice: q.practice_meta ? JSON.parse(q.practice_meta) : null,
@@ -375,8 +511,9 @@ export function publicSession(courseId: string, sessionId: string) {
         skills: [
           ...new Set((JSON.parse(q.rubric) as any[]).map((r) => r.skill)),
         ],
-        hints: JSON.parse(q.hints).slice(0, exposure?.hints || 0),
-        hintsAvailable: s.mode === "learning" ? JSON.parse(q.hints).length : 0,
+        hints: held ? [] : JSON.parse(q.hints).slice(0, exposure?.hints || 0),
+        hintsAvailable:
+          !held && s.mode === "learning" ? JSON.parse(q.hints).length : 0,
         submitted: !!attempt,
         unsure: !!JSON.parse(s.practice_state).unsure?.[qid],
         answer: attempt?.answer,
@@ -406,6 +543,14 @@ export function expose(
   const s = owned("assessment_sessions", courseId, sessionId);
   if (!JSON.parse(s.question_ids).includes(questionId))
     throw new Error("Question is outside session");
+  if (
+    s.status !== "completed" &&
+    s.practice_kind === "diagnostic" &&
+    JSON.parse(s.practice_plan).diagnosticVersion === 2
+  )
+    throw new Error(
+      "Finish the quick diagnostic to see hints and solutions. You can finish early using your submitted answers.",
+    );
   if (s.mode === "exam" && s.status !== "completed")
     throw new Error(
       "Hints and solutions are unavailable during an examination",
@@ -583,6 +728,15 @@ export async function submitAnswer(
   );
   if (prior) return publicSession(courseId, sessionId);
   if (s.status !== "active") throw new Error("This assessment has ended.");
+  const diagnostic =
+    s.practice_kind === "diagnostic" &&
+    JSON.parse(s.practice_plan).diagnosticVersion === 2;
+  if (
+    diagnostic &&
+    JSON.parse(s.question_ids)[JSON.parse(s.practice_state).index || 0] !==
+      questionId
+  )
+    throw new Error("Answer the current diagnostic question first");
   const q = owned("questions", courseId, questionId);
   let uncertain = isUncertainty(answer);
   if (q.practice_meta && ["single_select", "multi_select"].includes(q.format)) {
@@ -606,10 +760,13 @@ export async function submitAnswer(
       JSON.stringify({
         ...state,
         unsure: { ...state.unsure, [questionId]: true },
+        uncertaintyAt: { ...state.uncertaintyAt, [questionId]: now() },
       }),
       sessionId,
     );
-    return expose(courseId, sessionId, questionId, "solution");
+    return diagnostic
+      ? publicSession(courseId, sessionId)
+      : expose(courseId, sessionId, questionId, "solution");
   }
   const grade = await evaluate(courseId, q, answer, signal);
   sqlite.transaction(() => {

@@ -180,7 +180,7 @@ export function snapshot(courseId?: string) {
       : [],
     attempts: courseId
       ? all(
-          "SELECT a.id,a.session_id,a.question_id,(SELECT json_group_array(DISTINCT e.concept_id) FROM assessment_evidence e WHERE e.attempt_id=a.id) AS concept_ids,a.answer,COALESCE((SELECT grade FROM grading_reviews r WHERE r.attempt_id=a.id ORDER BY r.created_at DESC LIMIT 1),a.grade) AS grade,a.hints,a.solution_viewed,a.created_at,q.prompt FROM attempts a JOIN questions q ON q.id=a.question_id JOIN assessment_sessions s ON s.id=a.session_id WHERE a.course_id=? AND (s.mode='learning' OR s.status='completed') ORDER BY a.created_at DESC",
+          "SELECT a.id,a.session_id,a.question_id,(SELECT json_group_array(DISTINCT e.concept_id) FROM assessment_evidence e WHERE e.attempt_id=a.id) AS concept_ids,a.answer,COALESCE((SELECT grade FROM grading_reviews r WHERE r.attempt_id=a.id ORDER BY r.created_at DESC LIMIT 1),a.grade) AS grade,a.hints,a.solution_viewed,a.created_at,q.prompt FROM attempts a JOIN questions q ON q.id=a.question_id JOIN assessment_sessions s ON s.id=a.session_id WHERE a.course_id=? AND (s.mode='learning' OR s.status='completed') AND NOT(s.status='active' AND s.practice_kind='diagnostic' AND COALESCE(json_extract(s.practice_plan,'$.diagnosticVersion'),0)=2) ORDER BY a.created_at DESC",
           courseId,
         )
       : [],
@@ -277,6 +277,9 @@ export function exportCourse(courseId: string) {
     "notes",
     "questions",
     "question_concepts",
+    "knowledge_checks",
+    "knowledge_prerequisites",
+    "question_knowledge",
     "assessment_sessions",
     "assessment_discussions",
     "attempts",

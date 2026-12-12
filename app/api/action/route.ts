@@ -31,6 +31,15 @@ import { buildSlidePlan, publicSlidePlan } from "@/lib/tutor/slide-notes";
 import { planPractice } from "@/lib/assessment/adaptive";
 import { lecturePracticeScope } from "@/lib/assessment/lecture-scope";
 import {
+  advanceDiagnostic,
+  completeDiagnostic,
+  isDiagnostic,
+  newKnowledgePlan,
+  questionsForPlan,
+  queueDiagnosticPreparation,
+} from "@/lib/assessment/diagnostic";
+import { knowledgeProfile } from "@/lib/assessment/knowledge";
+import {
   advancePractice,
   openAssessmentDiscussion,
   skipPracticeQuestion,
@@ -468,11 +477,15 @@ export async function POST(request: Request) {
           mode === "exam"
             ? "exam"
             : z.enum(["diagnostic", "targeted"]).parse(p.kind || "diagnostic");
+        const requestedVersion = z
+          .literal(2)
+          .optional()
+          .parse(p.diagnosticVersion);
         const count = z
           .number()
           .int()
           .min(1)
-          .max(5)
+          .max(requestedVersion && kind === "diagnostic" ? 6 : 5)
           .parse(p.count ?? 3);
         const difficulty = z
           .enum(["auto", "easier", "harder"])
@@ -482,6 +495,7 @@ export async function POST(request: Request) {
           : undefined;
         let lectureId = p.lectureId ? uuid.parse(p.lectureId) : undefined;
         let scope: string[] = [];
+        let parentVersion: number | undefined;
         if (lectureId) owned("lectures", c, lectureId);
         if (p.parentSessionId) {
           const parent = owned(
@@ -494,6 +508,7 @@ export async function POST(request: Request) {
               "Complete your current practice before starting a fresh set.",
             );
           const saved = JSON.parse(parent.practice_plan);
+          parentVersion = saved.diagnosticVersion;
           if (saved.scope?.length) scope = saved.scope;
           lectureId = saved.lectureId;
         }
@@ -501,22 +516,28 @@ export async function POST(request: Request) {
           scope = lectureId
             ? await lecturePracticeScope(c, lectureId, request.signal)
             : z.array(uuid).min(1).max(100).parse(p.conceptIds);
-        const plan = planPractice(
-          c,
-          scope,
-          count,
-          kind,
-          difficulty,
-          p.parentSessionId,
-        );
+        const knowledgeVersion =
+          mode === "learning" &&
+          (requestedVersion === 2 || parentVersion === 2);
+        const plan = knowledgeVersion
+          ? await newKnowledgePlan(
+              c,
+              scope,
+              kind as "diagnostic" | "targeted",
+              count,
+              difficulty,
+              lectureId,
+              p.parentSessionId,
+              request.signal,
+              p.knowledgeIds
+                ? z.array(uuid).min(1).max(32).parse(p.knowledgeIds)
+                : undefined,
+            )
+          : planPractice(c, scope, count, kind, difficulty, p.parentSessionId);
         if (lectureId) plan.lectureId = lectureId;
-        const qids = await generateQuestions(
-          c,
-          scope,
-          count,
-          request.signal,
-          plan,
-        );
+        const qids = knowledgeVersion
+          ? await questionsForPlan(c, plan, request.signal)
+          : await generateQuestions(c, scope, count, request.signal, plan);
         data = {
           id: createAssessment(c, qids, mode, minutes, plan),
         };
@@ -525,6 +546,28 @@ export async function POST(request: Request) {
       case "assessment":
         data = publicSession(course(), uuid.parse(p.sessionId));
         break;
+      case "knowledgeProfile": {
+        const c = course();
+        const scope = p.lectureId
+          ? all<{ id: string }>(
+              "SELECT id FROM concepts WHERE course_id=? AND lecture_id=?",
+              c,
+              owned("lectures", c, uuid.parse(p.lectureId)).id,
+            ).map((row) => row.id)
+          : z
+              .array(uuid)
+              .max(100)
+              .parse(p.conceptIds || []);
+        data = knowledgeProfile(c, scope);
+        break;
+      }
+      case "prepareDiagnostic": {
+        const c = course(),
+          sid = uuid.parse(p.sessionId);
+        void queueDiagnosticPreparation(c, sid);
+        data = publicSession(c, sid);
+        break;
+      }
       case "slideNotes":
         data = publicSlidePlan(
           buildSlidePlan(course(), uuid.parse(p.lectureId), {
@@ -535,16 +578,27 @@ export async function POST(request: Request) {
           }),
         );
         break;
-      case "skipPractice":
-        data = skipPracticeQuestion(
-          course(),
-          uuid.parse(p.sessionId),
-          uuid.parse(p.questionId),
-        );
+      case "skipPractice": {
+        const c = course(),
+          sid = uuid.parse(p.sessionId);
+        data = skipPracticeQuestion(c, sid, uuid.parse(p.questionId));
+        if (isDiagnostic(owned("assessment_sessions", c, sid)))
+          void queueDiagnosticPreparation(c, sid);
         break;
-      case "advancePractice":
-        data = advancePractice(course(), uuid.parse(p.sessionId));
+      }
+      case "advancePractice": {
+        const c = course(),
+          sid = uuid.parse(p.sessionId);
+        data = isDiagnostic(owned("assessment_sessions", c, sid))
+          ? await advanceDiagnostic(
+              c,
+              sid,
+              uuid.parse(p.questionId),
+              request.signal,
+            )
+          : advancePractice(c, sid);
         break;
+      }
       case "discussSolution":
         data = openAssessmentDiscussion(
           course(),
@@ -620,6 +674,10 @@ export async function POST(request: Request) {
           z.number().int().min(1).max(3).optional().parse(p.confidence),
           request.signal,
         );
+        if (isDiagnostic(s)) {
+          void queueDiagnosticPreparation(c, s.id);
+          data = publicSession(c, s.id);
+        }
         break;
       }
       case "finishAssessment": {
@@ -627,6 +685,10 @@ export async function POST(request: Request) {
         const s = owned("assessment_sessions", c, uuid.parse(p.sessionId));
         if (s.status === "completed") {
           data = publicSession(c, s.id);
+          break;
+        }
+        if (isDiagnostic(s)) {
+          data = completeDiagnostic(c, s.id);
           break;
         }
         const answers = JSON.parse(s.responses);

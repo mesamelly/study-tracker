@@ -392,8 +392,8 @@ export default function SlideNotes({
         <>
           <SectionHeaderBlock>Practice this lecture</SectionHeaderBlock>
           <p>
-            Start with three short questions. Your answers guide focused
-            follow-ups.
+            Start with six short questions at varied reasoning levels, then use
+            up to four follow-ups to identify specific strengths and gaps.
           </p>
           <LecturePracticeButton lectureId={lectureId} />
           <SavedLectureWork lectureId={lectureId} />

@@ -23,6 +23,7 @@ for (const [version, filename] of [
   [3, "003_concept_consolidation.sql"],
   [4, "004_short_practice.sql"],
   [5, "005_slide_annotations.sql"],
+  [6, "006_knowledge_checks.sql"],
 ] as const) {
   // Next.js imports routes in parallel processes. Check under the write lock,
   // so a waiting process sees the migration committed by the first worker.
@@ -77,6 +78,7 @@ export function owned(table: string, course: string, entity: string) {
       "assessment_sessions",
       "attempts",
       "misconceptions",
+      "knowledge_checks",
     ].includes(table)
   )
     throw new Error("Invalid entity");

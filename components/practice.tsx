@@ -24,6 +24,7 @@ import { skillLabels, type Skill } from "@/lib/types";
 import { isUncertainty } from "@/lib/assessment/short-response";
 import { LectureWorkflow } from "./lecture-workflow";
 import { sessionLectureId } from "@/lib/lecture-navigation";
+import KnowledgeProfile from "./knowledge-profile";
 export default function Practice() {
   const { data, location, go, task, busy, refresh, ask } = useSG();
   const [selected, setSelected] = useState<string[]>(
@@ -48,6 +49,7 @@ export default function Practice() {
     >({}),
     [minutes, setMinutes] = useState(45),
     [session, setSession] = useState<any>(null),
+    [profile, setProfile] = useState<any[]>([]),
     [answers, setAnswers] = useState<Record<string, string>>({}),
     [confidence, setConfidence] = useState<Record<string, number>>({}),
     [tick, setTick] = useState(Date.now());
@@ -105,6 +107,70 @@ export default function Practice() {
     const interval = setInterval(() => setTick(Date.now()), 1000);
     return () => clearInterval(interval);
   }, [session?.deadline]);
+  useEffect(() => {
+    let active = true;
+    if (!location.course) return;
+    api("knowledgeProfile", {
+      courseId: location.course,
+      lectureId: lecture || undefined,
+      conceptIds: lecture ? undefined : data.concepts.map((c) => c.id),
+    })
+      .then((items) => {
+        if (active) setProfile(items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [location.course, lecture, session?.status]);
+  useEffect(() => {
+    if (
+      session?.practicePlan?.diagnosticVersion !== 2 ||
+      session.practice_kind !== "diagnostic" ||
+      session.status !== "active"
+    )
+      return;
+    let active = true;
+    const update = (result: any) => {
+      if (active)
+        setSession((previous: any) => {
+          if (
+            previous?.id !== result.id ||
+            previous.status === "completed" ||
+            (previous.practiceState.index || 0) >
+              (result.practiceState.index || 0)
+          )
+            return previous;
+          if (
+            previous.questions.some(
+              (q: any) =>
+                q.submitted &&
+                !result.questions.find((next: any) => next.id === q.id)
+                  ?.submitted,
+            )
+          )
+            return previous;
+          return result;
+        });
+    };
+    api("prepareDiagnostic", {
+      courseId: location.course,
+      sessionId: session.id,
+    })
+      .then(update)
+      .catch(() => {});
+    const poll = setInterval(
+      () =>
+        api("assessment", { courseId: location.course, sessionId: session.id })
+          .then(update)
+          .catch(() => {}),
+      4000,
+    );
+    return () => {
+      active = false;
+      clearInterval(poll);
+    };
+  }, [session?.id, session?.status]);
   const remaining = session?.deadline
     ? Math.max(
         0,
@@ -127,7 +193,8 @@ export default function Practice() {
         : !customScope && lecture
           ? lecture
           : undefined,
-      count,
+      count: mode === "learning" && nextKind === "diagnostic" ? 6 : count,
+      diagnosticVersion: mode === "learning" ? 2 : undefined,
       mode,
       kind: nextKind,
       difficulty,
@@ -154,6 +221,7 @@ export default function Practice() {
       await api("advancePractice", {
         courseId: location.course,
         sessionId: session.id,
+        questionId: session.questions[session.practiceState?.index || 0]?.id,
       }),
     );
   }
@@ -210,6 +278,9 @@ export default function Practice() {
     : [];
   const shortPractice =
     session?.practice_kind && session.practice_kind !== "legacy";
+  const precisePractice = session?.practicePlan?.diagnosticVersion === 2;
+  const quickDiagnostic =
+    precisePractice && session?.practice_kind === "diagnostic";
   const currentIndex = session?.practiceState?.index || 0;
   const currentQuestion = session?.questions[currentIndex];
   const activeSelected = customScope
@@ -245,7 +316,11 @@ export default function Practice() {
                       ? "Focused practice"
                       : "Learning mode"}
               </span>
-              <span>{session.questions.length} questions</span>
+              <span>
+                {quickDiagnostic
+                  ? "6 initial checks, up to 4 follow-ups"
+                  : `${session.questions.length} questions`}
+              </span>
               <span>
                 {session.status === "completed"
                   ? "Completed"
@@ -283,75 +358,32 @@ export default function Practice() {
                 : ""}
             </InlineInfoBlock>
           )}
-          {shortPractice && session.status === "active" && (
+          {quickDiagnostic && session.status === "active" ? (
             <InlineInfoBlock>
-              Question {currentIndex + 1} of {session.questions.length}. Choose
-              an option, enter one value, or write a sentence. You can choose
-              “I’m not sure” without recording an incorrect answer.
+              {currentIndex < 6
+                ? `Initial check ${currentIndex + 1} of 6.`
+                : `Follow-up ${currentIndex - 5} of up to 4.`}{" "}
+              Questions use different reasoning levels to locate specific
+              strengths and gaps. Feedback and solutions appear when you finish;
+              “I’m not sure” records uncertainty without an incorrect answer.
+              You can finish early using only submitted answers.
             </InlineInfoBlock>
+          ) : (
+            shortPractice &&
+            session.status === "active" && (
+              <InlineInfoBlock>
+                Question {currentIndex + 1} of {session.questions.length}.
+                Choose an option, enter one value, or write a sentence. You can
+                choose “I’m not sure” without recording an incorrect answer.
+              </InlineInfoBlock>
+            )
           )}
-          {shortPractice && session.status === "completed" && (
+          {precisePractice && session.status === "completed" ? (
             <>
-              <SectionHeaderBlock>What your answers suggest</SectionHeaderBlock>
-              <p>
-                {session.insights.checked} of {session.insights.total}{" "}
-                applicable skills have independent evidence. These are study
-                signals; a short diagnostic does not establish mastery.
-              </p>
-              <div className="practice-findings">
-                <div>
-                  <h3>Promising strengths</h3>
-                  {session.insights.strengths.length ? (
-                    session.insights.strengths.slice(0, 6).map((item: any) => (
-                      <div
-                        key={`${item.conceptId}:${item.skill}`}
-                        className="criterion"
-                      >
-                        <strong>
-                          {item.title}: {skillLabels[item.skill as Skill]}
-                        </strong>
-                        <p>{item.reason}</p>
-                      </div>
-                    ))
-                  ) : (
-                    <p>
-                      No independent strengths established yet. That is useful
-                      information for choosing the next check.
-                    </p>
-                  )}
-                </div>
-                <div>
-                  <h3>Check next</h3>
-                  {session.insights.gaps.length ? (
-                    session.insights.gaps.slice(0, 6).map((item: any) => (
-                      <div
-                        key={`${item.conceptId}:${item.skill}`}
-                        className="criterion"
-                      >
-                        <strong>
-                          {item.title}: {item.focus}
-                        </strong>
-                        <p>{item.reason}</p>
-                      </div>
-                    ))
-                  ) : (
-                    <p>
-                      Check another unassessed skill or use a fresh example to
-                      confirm what you know.
-                    </p>
-                  )}
-                </div>
-              </div>
-              <Field label="Next set difficulty">
-                <select
-                  value={difficulty}
-                  onChange={(e) => setDifficulty(e.target.value)}
-                >
-                  <option value="auto">Adapt to my answers</option>
-                  <option value="easier">Keep it foundational</option>
-                  <option value="harder">A little harder</option>
-                </select>
-              </Field>
+              <KnowledgeProfile
+                items={session.knowledgeProfile || []}
+                lectureId={practiceLectureId}
+              />
               <div className="actions wrap">
                 <Button
                   primary
@@ -359,7 +391,7 @@ export default function Practice() {
                   onClick={() =>
                     task(
                       () => generate("targeted", session.id),
-                      "Preparing short follow-up questions",
+                      "Preparing focused questions from your knowledge profile",
                     )
                   }
                 >
@@ -371,12 +403,101 @@ export default function Practice() {
                     : "Review answers and solutions"}
                 </Button>
               </div>
-              <p className="caption">
-                Follow-up questions use fresh examples. If a prerequisite could
-                explain an error, the next set can check it without assuming it
-                is a weakness.
-              </p>
             </>
+          ) : (
+            shortPractice &&
+            session.status === "completed" && (
+              <>
+                <SectionHeaderBlock>
+                  What your answers suggest
+                </SectionHeaderBlock>
+                <p>
+                  {session.insights.checked} of {session.insights.total}{" "}
+                  applicable skills have independent evidence. These are study
+                  signals; a short diagnostic does not establish mastery.
+                </p>
+                <div className="practice-findings">
+                  <div>
+                    <h3>Promising strengths</h3>
+                    {session.insights.strengths.length ? (
+                      session.insights.strengths
+                        .slice(0, 6)
+                        .map((item: any) => (
+                          <div
+                            key={`${item.conceptId}:${item.skill}`}
+                            className="criterion"
+                          >
+                            <strong>
+                              {item.title}: {skillLabels[item.skill as Skill]}
+                            </strong>
+                            <p>{item.reason}</p>
+                          </div>
+                        ))
+                    ) : (
+                      <p>
+                        No independent strengths established yet. That is useful
+                        information for choosing the next check.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <h3>Check next</h3>
+                    {session.insights.gaps.length ? (
+                      session.insights.gaps.slice(0, 6).map((item: any) => (
+                        <div
+                          key={`${item.conceptId}:${item.skill}`}
+                          className="criterion"
+                        >
+                          <strong>
+                            {item.title}: {item.focus}
+                          </strong>
+                          <p>{item.reason}</p>
+                        </div>
+                      ))
+                    ) : (
+                      <p>
+                        Check another unassessed skill or use a fresh example to
+                        confirm what you know.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <Field label="Next set difficulty">
+                  <select
+                    value={difficulty}
+                    onChange={(e) => setDifficulty(e.target.value)}
+                  >
+                    <option value="auto">Adapt to my answers</option>
+                    <option value="easier">Keep it foundational</option>
+                    <option value="harder">A little harder</option>
+                  </select>
+                </Field>
+                <div className="actions wrap">
+                  <Button
+                    primary
+                    disabled={!!busy}
+                    onClick={() =>
+                      task(
+                        () => generate("targeted", session.id),
+                        "Preparing short follow-up questions",
+                      )
+                    }
+                  >
+                    Practise what needs work
+                  </Button>
+                  <Button onClick={() => setReviewAnswers(!reviewAnswers)}>
+                    {reviewAnswers
+                      ? "Hide answers"
+                      : "Review answers and solutions"}
+                  </Button>
+                </div>
+                <p className="caption">
+                  Follow-up questions use fresh examples. If a prerequisite
+                  could explain an error, the next set can check it without
+                  assuming it is a weakness.
+                </p>
+              </>
+            )
           )}
           {session.questions.map(
             (q: any, index: number) =>
@@ -395,6 +516,7 @@ export default function Practice() {
                     Question {index + 1}
                   </SectionHeaderBlock>
                   <div className="metadata">
+                    {q.practice?.knowledgeId && <span>{q.practice.focus}</span>}
                     <span>
                       {q.difficulty.charAt(0).toUpperCase() +
                         q.difficulty.slice(1)}
@@ -537,27 +659,28 @@ export default function Practice() {
                               <CheckCircleIcon />
                               Submit answer
                             </Button>
-                            {q.hintsAvailable > q.hints.length && (
-                              <Button
-                                disabled={!!busy}
-                                onClick={() =>
-                                  task(async () =>
-                                    setSession(
-                                      await api("expose", {
-                                        courseId: location.course,
-                                        sessionId: session.id,
-                                        questionId: q.id,
-                                        kind: "hint",
-                                      }),
-                                    ),
-                                  )
-                                }
-                              >
-                                <LightbulbIcon />
-                                Hint ({q.hints.length}/{q.hintsAvailable})
-                              </Button>
-                            )}
-                            {!q.solution && (
+                            {!quickDiagnostic &&
+                              q.hintsAvailable > q.hints.length && (
+                                <Button
+                                  disabled={!!busy}
+                                  onClick={() =>
+                                    task(async () =>
+                                      setSession(
+                                        await api("expose", {
+                                          courseId: location.course,
+                                          sessionId: session.id,
+                                          questionId: q.id,
+                                          kind: "hint",
+                                        }),
+                                      ),
+                                    )
+                                  }
+                                >
+                                  <LightbulbIcon />
+                                  Hint ({q.hints.length}/{q.hintsAvailable})
+                                </Button>
+                              )}
+                            {!quickDiagnostic && !q.solution && (
                               <Button
                                 disabled={!!busy}
                                 onClick={() =>
@@ -595,11 +718,25 @@ export default function Practice() {
                   )}
                   {q.unsure && (
                     <InlineInfoBlock>
-                      Saved as uncertainty, without an incorrect attempt. Read
-                      the solution, ask about a step, then try a fresh question
-                      when ready.
+                      {quickDiagnostic && session.status === "active" ? (
+                        "Uncertainty saved, without an incorrect attempt. Solutions will be available when you finish."
+                      ) : (
+                        <>
+                          Saved as uncertainty, without an incorrect attempt.
+                          Read the solution, ask about a step, then try a fresh
+                          question when ready.
+                        </>
+                      )}
                     </InlineInfoBlock>
                   )}
+                  {quickDiagnostic &&
+                    q.submitted &&
+                    session.status === "active" && (
+                      <p className="muted" role="status">
+                        Answer saved. Feedback is held until the diagnostic
+                        ends.
+                      </p>
+                    )}
                   {q.feedback && (
                     <div className="feedback">
                       <SectionHeaderBlock>
@@ -719,7 +856,8 @@ export default function Practice() {
           )}
           {shortPractice &&
             session.status === "active" &&
-            currentIndex < session.questions.length - 1 && (
+            (currentIndex < session.questions.length - 1 ||
+              (quickDiagnostic && session.questions.length < 10)) && (
               <Button
                 primary
                 disabled={
@@ -731,32 +869,47 @@ export default function Practice() {
                 }
                 onClick={() => task(nextQuestion, "Saving your place")}
               >
-                Next question
+                {quickDiagnostic && currentIndex >= 5
+                  ? "Next diagnostic check"
+                  : "Next question"}
               </Button>
             )}
           {session.status === "active" &&
-            (!shortPractice ||
+            (quickDiagnostic ||
+              !shortPractice ||
               currentIndex === session.questions.length - 1) && (
               <Button
                 primary
                 disabled={
                   !!busy ||
-                  session.questions.some(
-                    (q: any) =>
-                      !q.unsure &&
-                      (!(answers[q.id] || q.answer)?.trim() ||
-                        (answers[q.id] || q.answer) === "[]"),
-                  )
+                  (!quickDiagnostic &&
+                    session.questions.some(
+                      (q: any) =>
+                        !q.unsure &&
+                        (!(answers[q.id] || q.answer)?.trim() ||
+                          (answers[q.id] || q.answer) === "[]"),
+                    ))
                 }
                 onClick={() => task(finish, "Completing assessment")}
               >
-                {session.mode === "exam"
-                  ? "Complete examination and view feedback"
-                  : shortPractice
-                    ? "See my practice summary"
-                    : "Complete practice"}
+                {quickDiagnostic
+                  ? "See my knowledge profile"
+                  : session.mode === "exam"
+                    ? "Complete examination and view feedback"
+                    : shortPractice
+                      ? "See my practice summary"
+                      : "Complete practice"}
               </Button>
             )}
+          {quickDiagnostic && session.status === "active" && (
+            <p className="caption" role="status">
+              {session.practiceState.preparing
+                ? "Preparing likely follow-up questions while you work."
+                : ""}
+              {session.practiceState.preparationError &&
+                " A follow-up could not be prepared. Continuing will retry; your answers are saved."}
+            </p>
+          )}
           {session.status === "completed" && (
             <InlineInfoBlock>
               Assessment saved. Revisit your evidence in Progress, or generate
@@ -802,9 +955,9 @@ export default function Practice() {
             <div className="practice-setup">
               <SectionHeaderBlock>Choose what to practise</SectionHeaderBlock>
               <p>
-                Start with a few short checks. Your answers help choose a
-                focused next set. Multiple choice, one value, or one or two
-                sentences are enough.
+                Start with six short checks at varied difficulty, followed by up
+                to four questions that investigate your answers. Multiple
+                choice, one value, or one or two sentences are enough.
               </p>
               <div className="form-grid">
                 <Field label="Scope">
@@ -844,9 +997,7 @@ export default function Practice() {
                     value={mode}
                     onChange={(e) => setMode(e.target.value)}
                   >
-                    <option value="learning">
-                      Learning: hints and immediate feedback
-                    </option>
+                    <option value="learning">Study practice</option>
                     <option value="exam">Exam: feedback at completion</option>
                   </select>
                 </Field>
@@ -856,32 +1007,38 @@ export default function Practice() {
                       value={kind}
                       onChange={(e) => setKind(e.target.value)}
                     >
-                      <option value="diagnostic">Find my starting point</option>
+                      <option value="diagnostic">
+                        Quick diagnostic: map my knowledge
+                      </option>
                       <option value="targeted">
                         Focus on gaps from earlier answers
                       </option>
                     </select>
                   </Field>
                 )}
-                <Field label="Question difficulty">
-                  <select
-                    value={difficulty}
-                    onChange={(e) => setDifficulty(e.target.value)}
-                  >
-                    <option value="auto">Adapt to my answers</option>
-                    <option value="easier">Keep it foundational</option>
-                    <option value="harder">A little harder</option>
-                  </select>
-                </Field>
-                <Field label="Number of questions">
-                  <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    value={count}
-                    onChange={(e) => setCount(Number(e.target.value))}
-                  />
-                </Field>
+                {!(mode === "learning" && kind === "diagnostic") && (
+                  <Field label="Question difficulty">
+                    <select
+                      value={difficulty}
+                      onChange={(e) => setDifficulty(e.target.value)}
+                    >
+                      <option value="auto">Adapt to my answers</option>
+                      <option value="easier">Keep it foundational</option>
+                      <option value="harder">A little harder</option>
+                    </select>
+                  </Field>
+                )}
+                {!(mode === "learning" && kind === "diagnostic") && (
+                  <Field label="Number of questions">
+                    <input
+                      type="number"
+                      min={1}
+                      max={5}
+                      value={count}
+                      onChange={(e) => setCount(Number(e.target.value))}
+                    />
+                  </Field>
+                )}
                 {mode === "exam" && (
                   <Field label="Time in minutes (advisory)">
                     <input
@@ -996,6 +1153,12 @@ export default function Practice() {
                 grading.
               </p>
             </div>
+          )}
+          {profile.length > 0 && (
+            <KnowledgeProfile
+              items={profile}
+              lectureId={lecture || undefined}
+            />
           )}
           <SectionHeaderBlock>Saved practice sessions</SectionHeaderBlock>
           {data.sessions.length ? (

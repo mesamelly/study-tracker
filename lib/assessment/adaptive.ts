@@ -4,6 +4,9 @@ import { skillLabels, type Skill } from "../types";
 export type PracticeKind = "diagnostic" | "targeted" | "exam";
 export type PracticeDifficulty = "auto" | "easier" | "harder";
 export type PracticeTarget = {
+  knowledgeId?: string;
+  purpose?: "screen" | "confirm" | "apply" | "isolate" | "prerequisite";
+  responseStyle?: "choice" | "constructed";
   conceptId: string;
   skill: Skill;
   focus: string;
@@ -11,6 +14,9 @@ export type PracticeTarget = {
   difficulty: "easy" | "medium" | "hard";
 };
 export type PracticePlan = {
+  diagnosticVersion?: 2;
+  baselineCount?: number;
+  maxFollowups?: number;
   lectureId?: string;
   scope: string[];
   kind: PracticeKind;

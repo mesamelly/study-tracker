@@ -39,7 +39,7 @@ The Codex launcher ignores unrelated user configuration and execution rules, dis
 2. Use **Import materials** to select PDFs, Markdown, text transcripts, SRT/VTT files, or an entire folder. Review proposed lecture folder names. Dates alone do not establish transcript-to-slide associations; uncertain transcripts remain unassigned. Correct associations in the source library.
 3. Open a lecture directly from the course explorer. Its **Official notes** are the single reading copy: original slides in order with saved annotations. There are no required topic folders or concept-extraction steps.
 4. Original slides appear immediately. Select the correct transcript(s), then choose **Annotate slides**. Earlier explanations, personal notes, and conversations remain accessible through the optional **Earlier explanations and personal notes** section. Existing topic bookmarks and slide-backed topic URLs open the parent lecture notes.
-5. Choose **Start short practice** from the official lecture notes, or open **Practice** to change the question count, difficulty, or scope. Missing assessment coverage is prepared automatically. Use 1–5 short questions, one at a time: multiple choice, one value, or one or two sentences. Initial checks focus on foundations. Learning mode offers hints and immediate feedback; exam mode withholds feedback until completion. Draft answers, optional confidence, uncertainty, and your current question persist automatically. Unfinished lecture practice resumes directly from the same official notes page.
+5. Choose **Start quick diagnostic** from the official notes. Six short questions mix two foundation checks, three application checks, and one short unfamiliar variation. Up to four answer-dependent follow-ups isolate possible gaps or confirm understanding. Feedback is held until you finish; you can finish early using submitted answers. Questions remain multiple choice, one value/formula, or one/two sentences. Your specific knowledge profile links findings to actual answers and sources. Choose **Practise this ability** or **Practise what needs work** for fresh focused questions with immediate feedback and solution discussions. Focused sets and exam sessions support 1–5 questions. Drafts, confidence, uncertainty, and position persist; earlier unfinished practice remains accessible.
 6. Inspect **Progress** for separate assessment coverage, skill estimates, original attempts, recurring mistakes, review deadlines, and the next study queue. Reading never increases demonstrated mastery.
 
 Command-line import:
@@ -81,6 +81,7 @@ For courses without slide decks, text-based lessons remain supported. They devel
 - `data/studygraph.db` is the canonical structured store. SQLite foreign keys, composite course ownership constraints, transactions, indexes, and versioned migrations protect associations.
 - `workspace/<course-id>/sources/` retains original documents and page images.
 - `workspace/<course-id>/lessons/` contains immutable Markdown revision exports. The active revision and history are canonical in SQLite.
+- `knowledge_checks`, `knowledge_prerequisites`, and `question_knowledge` store stable abilities, supported dependencies, and exact question-to-ability links. Original attempts and rubric evidence remain canonical; findings are computed deterministically.
 - `slide_annotations` in SQLite contains immutable, source-fingerprinted slide annotation revisions, used by the single official lecture notes view and earlier references. Course JSON exports include these records.
 - `workspace/<course-id>/cache/concept-extraction/` retains validated extraction drafts and completed source batches. These are proposals until explicitly accepted.
 - `COURSE.md` is portable course metadata. `STUDY_PROGRESS.md` is generated from canonical assessment state, never a competing mastery database.
@@ -90,7 +91,13 @@ For courses without slide decks, text-based lessons remain supported. They devel
 
 ## Assessment model
 
-Short diagnostics produce an evidence-based summary of promising strengths, skills worth checking again, and unassessed coverage. A single wrong answer remains a provisional gap. **Practise what needs work** generates fresh questions using rubric-level evidence, assistance history, specific question focus, and source-grounded prerequisite relationships. Difficulty begins with foundation checks and can adapt or be adjusted manually. **I’m not sure** saves uncertainty and reveals an explanation without inventing a failed attempt or lowering mastery. Discussing a solution does not add independent evidence. Short-practice misconception records require matching evidence from distinct independent question families.
+The quick diagnostic uses persistent, source-linked knowledge checks within the existing lecture topics. Each check names one specific ability and an applicable skill; questions and rubrics must match it. The first run prepares and caches this map. Older broad assessments retain their original evidence and are never guessed into more precise findings.
+
+Six initial questions sample different abilities and reasoning levels. Up to four fresh follow-ups distinguish a possible prerequisite gap, an unconfirmed error, a low-confidence success, or understanding beyond recognition. A small validated question bank is prepared in the background while you answer. Unused questions are reused; a question already assigned to an assessment is excluded from fresh bank selection. An uncached follow-up can still require a tutor request. Background preparation is bounded and cancelled when you finish.
+
+Findings distinguish **demonstrated strength**, **needs confirmation**, **possible gap**, **needs practice**, and **untested**. A single miss stays provisional. Strength requires distinct independent demonstrations including a constructed response beyond an easy question. Repeated question families, hints, and revealed solutions cannot establish independent strengths. Each finding exposes supporting answers, rubric credit, citations, and the next useful check. These categories and difficulty levels are transparent heuristics, not calibrated educational measurements.
+
+Correctness feedback, hints, solutions, and detailed findings remain server-side until the diagnostic ends. **I’m not sure** records uncertainty without a failed attempt. Finishing early never grades an unsubmitted draft. Afterward, discuss a solution or selected step and retest the ability with a fresh question. Focused practice offers immediate feedback and hints; discussing a solution does not add independent evidence. Earlier practice sessions preserve their original behavior.
 
 After submission or an explicit reveal, **Ask about this solution** opens a persistent tutor thread attached to that question and session. Select solution text to use **Ask about selected step**. The server supplies the original question, options, submitted answer, grading feedback, solution, and exact citations on every tutor turn, including after restarting. Hidden exam solutions cannot be opened this way. A fresh follow-up question checks independent understanding after an explanation.
 
@@ -111,12 +118,13 @@ npm run typecheck
 npm test
 npm run build
 npm run test:browser
+npm run test:diagnostic-browser
 # Optional real provider integration, using the existing local Codex login:
 STUDYGRAPH_TEST_LIVE_TUTOR=1 npm run test:browser
 # Optional real incremental lesson generation and cancellation:
 STUDYGRAPH_TEST_LIVE_LESSON=1 npm run test:browser
 ```
 
-The current suite has 75 passing automated tests. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, saved concept extraction and streaming, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, short diagnostics, uncertainty, solution-step discussions, concurrent migrations, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`. Optional live checks exercise the real Codex provider.
+The current suite has 89 passing automated tests, including ability-level evidence, mixed screening, adaptive branches, deferred feedback, partial credit, and idempotent advancement. Browser tests use isolated temporary SQLite/filesystem state and installed Google Chrome through Playwright. They never seed simulated progress into the user's library. They exercise two courses, import, saved concept extraction and streaming, equations, notes, autosaved practice, hidden solutions, deterministic feedback, course isolation, responsive layouts, accessibility, short diagnostics, uncertainty, solution-step discussions, concurrent migrations, and full server restart recovery. Screenshots and reports are written to ignored `artifacts/`. The diagnostic browser suite disables model credentials and uses only isolated test fixtures, so a missing cached branch fails visibly. Optional live checks exercise the real Codex provider.
 
 See `docs/IMPLEMENTATION.md` for the verified feature matrix, design decisions, and remaining scope. The canonical visual specification is `STUDYGRAPH_DESIGN.md`; the original theme tokens are `studygraph-theme.css`. Pedagogy is defined in `AGENTS.md`.

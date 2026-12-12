@@ -50,44 +50,66 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
   const session = data.sessions.find(
     (session) =>
       session.status === "active" &&
+      JSON.parse(session.practice_plan || "{}").diagnosticVersion === 2 &&
       sessionLectureId(session, data.concepts) === lectureId &&
       JSON.parse(session.practice_plan || "{}").lectureId === lectureId,
   );
+  const earlier = data.sessions.find(
+    (session) =>
+      session.status === "active" &&
+      sessionLectureId(session, data.concepts) === lectureId &&
+      JSON.parse(session.practice_plan || "{}").diagnosticVersion !== 2,
+  );
+  const resume = (sessionId: string) =>
+    go({
+      view: "practice",
+      lecture: lectureId,
+      concept: undefined,
+      session: sessionId,
+    });
   return (
-    <Button
-      primary
-      disabled={!!busy}
-      onClick={() =>
-        task(async () => {
-          if (session) {
+    <div className="actions wrap">
+      <Button
+        primary
+        disabled={!!busy}
+        onClick={() =>
+          task(async () => {
+            if (session) {
+              go({
+                view: "practice",
+                lecture: lectureId,
+                concept: undefined,
+                session: session.id,
+              });
+              return;
+            }
+            const result = await api("generateAssessment", {
+              courseId: location.course,
+              lectureId,
+              kind: "diagnostic",
+              mode: "learning",
+              count: 6,
+              diagnosticVersion: 2,
+              difficulty: "auto",
+            });
+            await refresh();
             go({
               view: "practice",
               lecture: lectureId,
               concept: undefined,
-              session: session.id,
+              session: result.id,
             });
-            return;
-          }
-          const result = await api("generateAssessment", {
-            courseId: location.course,
-            lectureId,
-            kind: "diagnostic",
-            mode: "learning",
-            count: 3,
-            difficulty: "auto",
-          });
-          await refresh();
-          go({
-            view: "practice",
-            lecture: lectureId,
-            concept: undefined,
-            session: result.id,
-          });
-        }, "Preparing short questions from this lecture")
-      }
-    >
-      {session ? "Resume lecture practice" : "Start short practice"}
-    </Button>
+          }, "Preparing short questions from this lecture")
+        }
+      >
+        {session ? "Resume lecture practice" : "Start quick diagnostic"}
+      </Button>
+      {!session && earlier && (
+        <Button disabled={!!busy} onClick={() => resume(earlier.id)}>
+          Resume lecture practice
+        </Button>
+      )}
+    </div>
   );
 }
 export function SavedLectureWork({ lectureId }: { lectureId: string }) {
