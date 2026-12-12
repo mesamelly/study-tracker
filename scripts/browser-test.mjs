@@ -726,6 +726,33 @@ try {
     slides.pages,
   );
   assert.equal(await slidePage.locator(".katex-error").count(), 0);
+  await slidePage.locator(".slide-navigator-rail").hover();
+  const slideNavigator = slidePage.getByRole("navigation", {
+    name: "Lecture slides",
+    exact: true,
+  });
+  await slideNavigator.waitFor();
+  await slideNavigator
+    .getByRole("button", { name: "Slide 3", exact: true })
+    .click();
+  await slidePage.waitForFunction(() => {
+    const scroll = document.querySelector(".learning-scroll"),
+      slide = document.querySelectorAll(".annotated-slide")[2];
+    return (
+      Math.abs(
+        slide.getBoundingClientRect().top -
+          scroll.getBoundingClientRect().top -
+          20,
+      ) < 3
+    );
+  });
+  assert.equal(await slideNavigator.count(), 0);
+  await slidePage
+    .locator(".learning-scroll")
+    .evaluate((element) => (element.scrollTop = 0));
+  checks.push(
+    "Scrollbar slide navigator opens on hover and jumps to the selected original slide",
+  );
   await slidePage
     .getByRole("button", { name: "Use slides only", exact: true })
     .click();

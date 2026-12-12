@@ -26,6 +26,7 @@ import {
   SavedLectureWork,
 } from "./lecture-workflow";
 import { bookmarkedLectures } from "@/lib/lecture-navigation";
+import SlideNavigator from "./slide-navigator";
 
 export default function SlideNotes({
   lectureId,
@@ -160,6 +161,7 @@ export default function SlideNotes({
   const bookmarks = bookmarkedLectures(data, location.course);
   return (
     <div className="slide-notes">
+      <SlideNavigator pages={plan.pages} />
       {!conceptId && <LectureWorkflow lectureId={lectureId} active="notes" />}
       {conceptId ? (
         <SectionHeaderBlock>Original slides and annotations</SectionHeaderBlock>
@@ -329,6 +331,7 @@ export default function SlideNotes({
             className="annotated-slide"
             key={page.id}
             id={`slide-${page.id}`}
+            tabIndex={-1}
           >
             <SectionHeaderBlock>
               Slide {page.page}: {page.name}

@@ -814,6 +814,7 @@ button.primary:hover:not(:disabled) {
   background: var(--sg-accent);
 }
 .learning-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -2007,6 +2008,98 @@ button.primary:hover:not(:disabled) {
 }
 .slide-annotation {
   margin-top: 16px;
+}
+.slide-scroll-navigator {
+  position: absolute;
+  top: 44px;
+  right: 0;
+  bottom: 0;
+  width: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.slide-navigator-rail {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 18px;
+  pointer-events: auto;
+}
+.slide-navigator-trigger {
+  position: absolute;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 28px;
+  color: var(--sg-muted);
+  background: var(--sg-title-secondary-bg);
+  border: 1px solid var(--sg-border);
+  border-radius: 2px;
+}
+.slide-navigator-trigger:hover,
+.slide-navigator-trigger[aria-expanded="true"] {
+  color: var(--sg-accent);
+  border-color: var(--sg-accent);
+}
+.slide-navigator-popup {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  height: 328px;
+  max-height: calc(100% - 16px);
+  width: min(176px, 65vw);
+  pointer-events: auto;
+  background: var(--sg-surface);
+  border: 1px solid var(--sg-control-border);
+  border-radius: 4px;
+  box-shadow: var(--sg-shadow-popover);
+  overflow: hidden;
+}
+.slide-navigator-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+  padding: 4px 8px 4px 12px;
+  background: var(--sg-title-secondary-bg);
+  border-bottom: 1px solid var(--sg-border);
+  font-size: 0.8125rem;
+}
+.slide-navigator-heading .icon-button {
+  width: 28px;
+  min-height: 28px;
+}
+.slide-navigator-list {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.slide-navigator-list button {
+  display: block;
+  width: 100%;
+  height: 32px;
+  padding: 4px 12px;
+  text-align: left;
+  font-size: 0.8125rem;
+}
+.slide-navigator-list button[aria-current="location"] {
+  background: var(--sg-selected);
+  color: var(--sg-accent);
+  font-weight: 600;
+  border-left: 3px solid var(--sg-accent);
+  padding-left: 9px;
+}
+.slide-navigator-range {
+  flex-shrink: 0;
+  padding: 6px 12px;
+  margin: 0;
+  border-top: 1px solid var(--sg-border);
+  color: var(--sg-muted);
+  font-size: 0.6875rem;
 }
 
 .lecture-workflow {
