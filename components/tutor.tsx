@@ -10,6 +10,7 @@ import {
   ArrowsOutSimpleIcon,
   XIcon,
   MagnifyingGlassIcon,
+  LightbulbIcon,
 } from "@phosphor-icons/react";
 import {
   api,
@@ -39,6 +40,8 @@ export default function Tutor({
     [messages, setMessages] = useState<Message[]>([]),
     [draft, setDraft] = useState(""),
     [search, setSearch] = useState(""),
+    [showThreadSearch, setShowThreadSearch] = useState(false),
+    [showPrompts, setShowPrompts] = useState(false),
     [streaming, setStreaming] = useState(false),
     [status, setStatus] = useState(""),
     [error, setError] = useState(""),
@@ -46,6 +49,7 @@ export default function Tutor({
     [pendingNew, setPendingNew] = useState(false);
   const abort = useRef<AbortController | null>(null),
     list = useRef<HTMLDivElement>(null),
+    composerInput = useRef<HTMLTextAreaElement>(null),
     draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestDraft = useRef("");
   const concept = data.concepts.find((c) => c.id === location.concept);
@@ -96,6 +100,25 @@ export default function Tutor({
     };
   }, [thread]);
   useEffect(() => () => abort.current?.abort(), []);
+  useEffect(() => {
+    const input = composerInput.current;
+    if (!input) return;
+    const resize = () => {
+      input.style.height = "auto";
+      input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    };
+    resize();
+    let width = input.getBoundingClientRect().width;
+    const observer = new ResizeObserver(() => {
+      const nextWidth = input.getBoundingClientRect().width;
+      if (nextWidth !== width) {
+        width = nextWidth;
+        resize();
+      }
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [draft, expanded]);
   useEffect(() => {
     if (queuedAsk && (!queuedAsk.threadId || queuedAsk.threadId === thread)) {
       setDraft(queuedAsk.text);
@@ -255,17 +278,19 @@ export default function Tutor({
         AI tutor
       </PanelHeaderBlock>
       <div className="tutor-context">
-        <strong>
+        <strong title={concept?.title || lecture?.title || course?.title}>
           {concept?.title ||
             lecture?.title ||
             course?.title ||
             "Choose a course"}
         </strong>
-        <span>
+        <span title={course?.title}>
           {course?.code} {course?.semester}
         </span>
         {selectedThread?.kind === "assessment" && (
-          <span>Solution discussion saved with this question</span>
+          <span className="sr-only">
+            Solution discussion saved with this question
+          </span>
         )}
       </div>
       <div className="thread-controls">
@@ -296,16 +321,30 @@ export default function Tutor({
         >
           <PlusIcon />
         </IconButton>
+        <IconButton
+          label="Search conversations"
+          aria-expanded={showThreadSearch}
+          aria-controls={showThreadSearch ? "tutor-thread-search" : undefined}
+          onClick={() => {
+            setShowThreadSearch(!showThreadSearch);
+            if (showThreadSearch) setSearch("");
+          }}
+        >
+          <MagnifyingGlassIcon />
+        </IconButton>
       </div>
-      <div className="thread-search">
-        <MagnifyingGlassIcon size={16} />
-        <input
-          aria-label="Filter conversation threads"
-          placeholder="Find a conversation"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-        />
-      </div>
+      {showThreadSearch && (
+        <div className="thread-search" id="tutor-thread-search">
+          <MagnifyingGlassIcon size={16} />
+          <input
+            autoFocus
+            aria-label="Filter conversation threads"
+            placeholder="Find a conversation"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+        </div>
+      )}
       <div
         className="messages"
         ref={list}
@@ -404,24 +443,28 @@ export default function Tutor({
         </div>
       )}
       <div className="tutor-bottom">
-        <div className="quick-actions">
-          {[
-            "Explain simply",
-            "Derive step by step",
-            "Worked example",
-            "Ask me a question",
-          ].map((label) => (
-            <button
-              key={label}
-              disabled={!course || streaming}
-              onClick={() =>
-                updateDraft(`${label}${concept ? `: ${concept.title}` : ""}`)
-              }
-            >
-              {label}
-            </button>
-          ))}
-        </div>
+        {showPrompts && (
+          <div className="quick-actions" id="tutor-prompts">
+            {[
+              "Explain simply",
+              "Derive step by step",
+              "Worked example",
+              "Ask me a question",
+            ].map((label) => (
+              <button
+                key={label}
+                disabled={!course || streaming}
+                onClick={() => {
+                  updateDraft(`${label}${concept ? `: ${concept.title}` : ""}`);
+                  setShowPrompts(false);
+                  composerInput.current?.focus();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <form
           className="composer"
           onSubmit={(e) => {
@@ -434,8 +477,9 @@ export default function Tutor({
           </label>
           <textarea
             id="tutor-draft"
-            placeholder="Ask a question about this concept…"
-            rows={3}
+            ref={composerInput}
+            placeholder="Ask your tutor…"
+            rows={1}
             value={draft}
             disabled={!course}
             onChange={(e) => updateDraft(e.target.value)}
@@ -446,15 +490,20 @@ export default function Tutor({
               }
             }}
           />
-          <div className="composer-footer">
-            <small>
-              {streaming
-                ? "Working with your sources"
-                : `${data.provider.name === "codex" ? "Codex" : "Model API"} provider`}
-            </small>
+          <div className="composer-actions">
+            <IconButton
+              label="Suggested prompts"
+              aria-expanded={showPrompts}
+              aria-controls={showPrompts ? "tutor-prompts" : undefined}
+              onClick={() => setShowPrompts(!showPrompts)}
+              type="button"
+            >
+              <LightbulbIcon />
+            </IconButton>
             {streaming ? (
               <IconButton
                 label="Stop response"
+                type="button"
                 onClick={() => abort.current?.abort()}
               >
                 <StopIcon weight="fill" />
@@ -470,7 +519,11 @@ export default function Tutor({
             )}
           </div>
         </form>
-        <div className="tutor-status" role="status" aria-live="polite">
+        <div
+          className={streaming ? "tutor-status" : "sr-only"}
+          role="status"
+          aria-live="polite"
+        >
           {streaming
             ? status
             : "Responses and conversations are saved locally."}
