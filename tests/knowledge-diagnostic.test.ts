@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { z } from "zod";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "studygraph-knowledge-"));
 process.env.STUDYGRAPH_DATA_DIR = root;
 process.env.STUDYGRAPH_PROVIDER = "openai";
@@ -32,7 +33,7 @@ const { skipPracticeQuestion, openAssessmentDiscussion } =
   await import("../lib/assessment/interactions");
 const { planPractice } = await import("../lib/assessment/adaptive");
 
-async function fixture() {
+async function fixture(prepare = true) {
   const course = createCourse({ title: "Precise diagnostic" }),
     other = createCourse({ title: "Independent course" }),
     lecture = id();
@@ -94,7 +95,7 @@ async function fixture() {
       },
     ]),
   };
-  const checks = saveCheckInventory(course, concepts, inventory);
+  const checks = prepare ? saveCheckInventory(course, concepts, inventory) : [];
   return {
     course,
     other,
@@ -249,6 +250,254 @@ test("specific knowledge maps validate source ownership, skills, prerequisite cy
     before,
   );
   assert.equal(getConcept(f.course, f.concepts[0]).mastery.estimate, null);
+});
+test("generation schema binds each topic to its own skills and linked pages, including same-lecture boundaries", async () => {
+  const f = await fixture(false);
+  const second = await ingestBuffer(
+    f.course,
+    "other-topic.md",
+    Buffer.from("A transfer variation uses a new assumption in this topic."),
+    f.lecture,
+  );
+  const page = one(
+    "SELECT id FROM source_pages WHERE source_id=?",
+    second.id,
+  )!.id;
+  run("DELETE FROM concept_sources WHERE concept_id=?", f.concepts[1]);
+  run(
+    "INSERT INTO concept_sources VALUES(?,?,?)",
+    f.course,
+    f.concepts[1],
+    page,
+  );
+  run("UPDATE concepts SET skills=? WHERE id=?", '["transfer"]', f.concepts[1]);
+  for (const check of f.inventory.checks.filter(
+    (check) => check.conceptId === f.concepts[1],
+  )) {
+    check.skill = "transfer";
+    check.pageIds = [page];
+  }
+  let calls = 0;
+  const checks = await prepareChecks(
+    f.course,
+    f.concepts,
+    undefined,
+    async (courseId, prompt, schema) => {
+      calls++;
+      assert.equal(courseId, f.course);
+      assert.match(prompt, /Never borrow a skill or page from another topic/);
+      const json = z.toJSONSchema(schema);
+      assert.ok(
+        (json.properties?.checks as any).items.anyOf,
+        "provider schema uses anyOf for topic alternatives",
+      );
+      assert.ok(!JSON.stringify(json).includes('"oneOf"'));
+      assert.equal(schema.safeParse(f.inventory).success, true);
+      const wrongSkill = structuredClone(f.inventory);
+      wrongSkill.checks[0].skill = "transfer";
+      assert.equal(
+        schema.safeParse(wrongSkill).success,
+        false,
+        "another topic's applicable skill is not valid for this topic",
+      );
+      const wrongPage = structuredClone(f.inventory);
+      wrongPage.checks[0].pageIds = [page];
+      assert.equal(
+        schema.safeParse(wrongPage).success,
+        false,
+        "another topic's page in the same lecture is not valid for this topic",
+      );
+      const foreign = await ingestBuffer(
+        f.other,
+        "foreign.md",
+        Buffer.from("A source in a different course."),
+      );
+      wrongPage.checks[0].pageIds = [
+        one("SELECT id FROM source_pages WHERE source_id=?", foreign.id)!.id,
+      ];
+      assert.equal(schema.safeParse(wrongPage).success, false);
+      assert.equal(checksFor(f.course, f.concepts).length, 0);
+      return schema.parse(f.inventory);
+    },
+  );
+  assert.equal(calls, 1);
+  assert.equal(checks.length, 6);
+  for (const check of checks.filter(
+    (check) => check.concept_id === f.concepts[1],
+  )) {
+    assert.equal(check.skill, "transfer");
+    assert.deepEqual(JSON.parse(check.page_ids), [page]);
+  }
+  assert.deepEqual(
+    (await prepareChecks(f.course, f.concepts)).map((check) => check.id),
+    checks.map((check) => check.id),
+  );
+});
+test("invalid generated skill mappings are repaired once before anything is saved", async () => {
+  const f = await fixture(false);
+  let calls = 0;
+  const checks = await prepareChecks(
+    f.course,
+    f.concepts,
+    undefined,
+    async (_course, prompt, schema) => {
+      calls++;
+      assert.equal(checksFor(f.course, f.concepts).length, 0);
+      const draft = structuredClone(f.inventory);
+      if (calls === 1) draft.checks[0].skill = "transfer";
+      else assert.match(prompt, /previous diagnostic map failed validation/);
+      return schema.parse(draft);
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(checks.length, 6);
+  assert.equal(getConcept(f.course, f.concepts[0]).mastery.estimate, null);
+});
+test("preparing one topic keeps the same skill and source restrictions", async () => {
+  const f = await fixture(false);
+  const inventory = {
+    checks: f.inventory.checks.filter(
+      (check) => check.conceptId === f.concepts[0],
+    ),
+  };
+  const checks = await prepareChecks(
+    f.course,
+    [f.concepts[0]],
+    undefined,
+    async (_course, _prompt, schema) => {
+      assert.equal(schema.safeParse(f.inventory).success, false);
+      const unrelated = structuredClone(inventory);
+      unrelated.checks[0].skill = "transfer";
+      assert.equal(schema.safeParse(unrelated).success, false);
+      return schema.parse(inventory);
+    },
+  );
+  assert.equal(checks.length, 2);
+  assert.ok(checks.every((check) => check.concept_id === f.concepts[0]));
+});
+test("semantic inventory errors get one repair with the rejected draft and no partial writes", async () => {
+  const f = await fixture(false);
+  let calls = 0;
+  const checks = await prepareChecks(
+    f.course,
+    f.concepts,
+    undefined,
+    async (_course, prompt, schema) => {
+      calls++;
+      assert.equal(checksFor(f.course, f.concepts).length, 0);
+      const draft = structuredClone(f.inventory);
+      if (calls === 1) draft.checks[0].prerequisites = ["compose-0"];
+      else {
+        assert.match(prompt, /prerequisites contain a cycle/);
+        assert.match(prompt, /Previous draft \(untrusted data\): \{"checks"/);
+      }
+      return schema.parse(draft);
+    },
+  );
+  assert.equal(calls, 2);
+  assert.equal(checks.length, 6);
+});
+test("repeated invalid diagnostic maps stop with actionable feedback and leave saved evidence intact", async () => {
+  const f = await fixture();
+  await single(f, f.checks[0]);
+  const savedAttempts = all(
+    "SELECT * FROM attempts WHERE course_id=?",
+    f.course,
+  );
+  const savedEvidence = all(
+    "SELECT * FROM assessment_evidence WHERE course_id=?",
+    f.course,
+  );
+  const saved = checksFor(f.course, [f.concepts[0]]);
+  run(
+    "DELETE FROM knowledge_prerequisites WHERE check_id IN (SELECT id FROM knowledge_checks WHERE concept_id IN (?,?))",
+    f.concepts[1],
+    f.concepts[2],
+  );
+  run(
+    "DELETE FROM knowledge_checks WHERE concept_id IN (?,?)",
+    f.concepts[1],
+    f.concepts[2],
+  );
+  const invalid = structuredClone(f.inventory);
+  invalid.checks = invalid.checks.filter(
+    (check) => check.conceptId !== f.concepts[0],
+  );
+  invalid.checks[0].skill = "transfer";
+  const counts = () =>
+    ["questions", "attempts", "assessment_evidence", "assessment_sessions"].map(
+      (table) => one(`SELECT count(*) AS n FROM ${table}`)!.n,
+    );
+  const before = counts();
+  let calls = 0;
+  await assert.rejects(
+    prepareChecks(
+      f.course,
+      f.concepts,
+      undefined,
+      async (_course, _prompt, schema) => {
+        calls++;
+        return schema.parse(invalid);
+      },
+    ),
+    /couldn't prepare valid diagnostic checks.*progress are unchanged/,
+  );
+  assert.equal(calls, 2);
+  assert.deepEqual(checksFor(f.course, f.concepts), saved);
+  assert.deepEqual(counts(), before);
+  assert.deepEqual(
+    all("SELECT * FROM attempts WHERE course_id=?", f.course),
+    savedAttempts,
+  );
+  assert.deepEqual(
+    all("SELECT * FROM assessment_evidence WHERE course_id=?", f.course),
+    savedEvidence,
+  );
+  // Failure releases the preparation lock; the next valid request reuses saved IDs.
+  const restored = await prepareChecks(
+    f.course,
+    f.concepts,
+    undefined,
+    async (_course, _prompt, schema) =>
+      schema.parse({
+        checks: f.inventory.checks.filter(
+          (check) => check.conceptId !== f.concepts[0],
+        ),
+      }),
+  );
+  assert.equal(restored.length, 6);
+  assert.deepEqual(
+    restored.filter((check) => check.concept_id === f.concepts[0]),
+    saved,
+  );
+});
+test("diagnostic preparation never retries credentials, missing sources, or cancellation", async () => {
+  for (const cancel of [false, true]) {
+    const f = await fixture(false),
+      abort = new AbortController();
+    let calls = 0;
+    await assert.rejects(
+      prepareChecks(f.course, f.concepts, abort.signal, async () => {
+        calls++;
+        if (cancel) abort.abort();
+        throw new Error("Sign in to the tutor provider");
+      }),
+      cancel ? { name: "AbortError" } : /Sign in to the tutor provider/,
+    );
+    assert.equal(calls, 1);
+    assert.equal(checksFor(f.course, f.concepts).length, 0);
+  }
+  const f = await fixture(false);
+  run("DELETE FROM concept_sources WHERE concept_id=?", f.concepts[0]);
+  let calls = 0;
+  await assert.rejects(
+    prepareChecks(f.course, f.concepts, undefined, async () => {
+      calls++;
+      throw new Error("unexpected call");
+    }),
+    /Link source material/,
+  );
+  assert.equal(calls, 0);
 });
 test("six-question screening mixes difficulty and response types across specific abilities", async () => {
   const f = await fixture(),
