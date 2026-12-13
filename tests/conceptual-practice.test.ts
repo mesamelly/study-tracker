@@ -459,6 +459,36 @@ test("random practice samples concepts independently of weakness rank and select
     ),
   );
 });
+test("lecture-wide practice accepts an empty optional concept list without losing its lecture scope", async () => {
+  const f = await fixture(2);
+  seedPool(f);
+  for (const kind of ["diagnostic", "targeted", "random"]) {
+    const jobId = startPracticeJob(f.course, {
+      lectureId: f.lecture,
+      conceptIds: [],
+      kind,
+      count: 1,
+    });
+    const input = JSON.parse(
+      one("SELECT input FROM practice_jobs WHERE id=?", jobId)!.input,
+    );
+    assert.equal(input.conceptIds, undefined);
+    await queuePracticeJob(f.course, jobId);
+    const job = publicPracticeJob(f.course, jobId);
+    assert.equal(job.status, "ready", job.error || undefined);
+    const session = publicSession(f.course, job.sessionId);
+    assert.deepEqual(session.practicePlan.scope, f.concepts);
+    assert.equal(session.practicePlan.lectureId, f.lecture);
+  }
+  assert.throws(
+    () => startPracticeJob(f.course, { conceptIds: [], kind: "targeted" }),
+    /Choose a lecture or topic first/,
+  );
+  assert.throws(
+    () => startPracticeJob(f.other, { lectureId: f.lecture, conceptIds: [] }),
+    /not found/,
+  );
+});
 test("choosing random mode after a diagnostic overrides an existing automatic adaptive child and preserves the parent results", async () => {
   const f = await fixture(),
     sid = await sessionFixture(f);

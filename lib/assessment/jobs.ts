@@ -18,7 +18,11 @@ import type { GenerationOptions } from "./generation";
 
 export const practiceInputSchema = z.object({
   lectureId: z.string().uuid().optional(),
-  conceptIds: z.array(z.string().uuid()).min(1).max(100).optional(),
+  conceptIds: z
+    .array(z.string().uuid())
+    .max(100)
+    .transform((ids) => (ids.length ? ids : undefined))
+    .optional(),
   knowledgeIds: z.array(z.string().uuid()).min(1).max(32).optional(),
   kind: z.enum(["diagnostic", "targeted", "random"]).default("diagnostic"),
   policyVersion: z.literal(3).default(3),

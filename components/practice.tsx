@@ -286,15 +286,18 @@ export default function Practice() {
     }
   }
   async function generate(nextKind = kind, parentSessionId?: string) {
+    const conceptIds = parentSessionId
+      ? session.practicePlan.scope
+      : customScope || !lecture
+        ? activeSelected
+        : undefined;
+    if (conceptIds && !conceptIds.length)
+      throw new Error("Select at least one concept, or use the whole lecture.");
     const result = await api(
       mode === "learning" ? "startPractice" : "generateAssessment",
       {
         courseId: location.course,
-        conceptIds: parentSessionId
-          ? session.practicePlan.scope
-          : customScope
-            ? selected
-            : activeSelected,
+        conceptIds,
         lectureId: parentSessionId
           ? session.practicePlan.lectureId || practiceLectureId
           : !customScope && lecture
@@ -1332,6 +1335,11 @@ export default function Practice() {
                     ))}
                 </fieldset>
               </details>
+              {customScope && !selected.length && (
+                <p className="caption" role="status">
+                  Select at least one concept, or use the whole lecture.
+                </p>
+              )}
               <Button
                 primary
                 disabled={

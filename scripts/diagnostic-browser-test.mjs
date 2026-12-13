@@ -100,7 +100,10 @@ const session=createAssessment(course,questions,'learning',undefined,plan);
 // Only the isolated test database contains these fixture questions. A real
 // provider is deliberately unavailable, so accidental generation fails visibly.
 for(const check of checks)for(const purpose of ['screen','isolate','prerequisite','confirm','apply'])for(const level of ['easy','medium','hard'])for(const constructed of [true,false])for(let i=0;i<6;i++)question(check,level,purpose,constructed);
-console.log(JSON.stringify({course,other,lecture,session}));
+const emptyLecture=id();
+run('INSERT INTO lectures VALUES(?,?,?,?)',emptyLecture,course,'Lecture 2: Concepts not yet prepared',1);
+await ingestBuffer(course,'unprepared-lecture.md',Buffer.from('Local derivatives compose along a computation path.'),emptyLecture);
+console.log(JSON.stringify({course,other,lecture,session,emptyLecture,concepts}));
 `,
     ],
     { cwd, env, encoding: "utf8" },
@@ -575,6 +578,78 @@ console.log(JSON.stringify({course,other,lecture,session}));
   );
   checks.push(
     "Concept practice after diagnostic confines the next set to the chosen concept without changing the completed diagnostic",
+  );
+  const capturedScopes = [];
+  const captureScope = async (route) => {
+    const request = route.request().postDataJSON();
+    if (request?.action !== "startPractice") return route.continue();
+    capturedScopes.push(request.payload);
+    // Check the UI request before any model work. This lecture has no topic
+    // inventory yet, and the test provider deliberately has no credentials.
+    await route.fulfill({
+      status: 400,
+      json: { error: "Browser test stopped before question generation." },
+    });
+  };
+  await page.route("**/api/action", captureScope);
+  await page.goto(
+    `${url}/?view=practice&course=${fixture.course}&lecture=${fixture.emptyLecture}`,
+  );
+  await page.getByLabel("Practice goal", { exact: true }).waitFor();
+  for (const goal of ["diagnostic", "targeted", "random"]) {
+    await page.getByLabel("Practice goal", { exact: true }).selectOption(goal);
+    await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url().endsWith("/api/action") &&
+          response.request().postDataJSON()?.action === "startPractice",
+      ),
+      page
+        .getByRole("button", { name: "Generate practice", exact: true })
+        .click(),
+    ]);
+    const payload = capturedScopes.at(-1);
+    assert.equal(payload.lectureId, fixture.emptyLecture);
+    assert.equal("conceptIds" in payload, false);
+    assert.equal(payload.kind, goal);
+  }
+  await page.unroute("**/api/action", captureScope);
+  checks.push(
+    "Lecture-wide requests omit the optional concept list before topics are prepared in diagnostic, adaptive and random modes",
+  );
+  await page.goto(
+    `${url}/?view=practice&course=${fixture.course}&lecture=${fixture.lecture}`,
+  );
+  await page
+    .getByLabel("Practice goal", { exact: true })
+    .selectOption("concepts");
+  const generateSpecific = page.getByRole("button", {
+    name: "Generate practice",
+    exact: true,
+  });
+  assert.equal(await generateSpecific.isDisabled(), true);
+  await page
+    .getByText("Select at least one concept, or use the whole lecture.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.locator('.concept-checks input[type="checkbox"]').first().check();
+  await generateSpecific.click();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  const selectedSet = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: new URL(page.url()).searchParams.get("session"),
+  });
+  assert.deepEqual(selectedSet.practicePlan.scope, [fixture.concepts[0]]);
+  assert.ok(
+    selectedSet.practicePlan.targets.every(
+      (target) => target.conceptId === fixture.concepts[0],
+    ),
+  );
+  checks.push(
+    "Specific-concept setup requires a selection and generates questions only for the selected concept",
   );
   await page.setViewportSize({ width: 390, height: 844 });
   const closeTutor = page.getByRole("button", {
