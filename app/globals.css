@@ -2003,7 +2003,7 @@ button.primary:hover:not(:disabled) {
 }
 .annotated-slide figcaption {
   margin-top: 8px;
-  font-size: .8rem;
+  font-size: 0.8rem;
   color: var(--sg-muted);
 }
 .slide-annotation {
@@ -2125,6 +2125,27 @@ button.primary:hover:not(:disabled) {
 }
 .knowledge-profile {
   margin: 24px 0;
+}
+.knowledge-topic {
+  margin: 24px 0;
+}
+.practice-preparation {
+  margin: 20px 0;
+  padding: 16px;
+  border: 1px solid var(--sg-border);
+  background: var(--sg-info-bg);
+}
+.practice-preparation progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--sg-accent);
+}
+.automatic-practice-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+  font-size: 0.875rem;
 }
 .knowledge-filters {
   display: flex;

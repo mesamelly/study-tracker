@@ -118,6 +118,7 @@ export type Location = {
   page?: string;
   thread?: string;
   session?: string;
+  job?: string;
 };
 export type StudyContext = {
   data: Snapshot;

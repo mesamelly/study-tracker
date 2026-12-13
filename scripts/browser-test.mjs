@@ -8,7 +8,14 @@ import AxeBuilder from "@axe-core/playwright";
 const cwd = process.cwd(),
   root = await fs.mkdtemp(path.join(os.tmpdir(), "studygraph-browser-"));
 const url = "http://127.0.0.1:3101";
-const env = { ...process.env, STUDYGRAPH_DATA_DIR: root };
+const env = {
+  ...process.env,
+  STUDYGRAPH_DATA_DIR: root,
+  ...(process.env.STUDYGRAPH_TEST_LIVE_TUTOR === "1" ||
+  process.env.STUDYGRAPH_TEST_LIVE_LESSON === "1"
+    ? {}
+    : { STUDYGRAPH_PROVIDER: "openai", OPENAI_API_KEY: "" }),
+};
 const errors = [],
   checks = [],
   violations = [];

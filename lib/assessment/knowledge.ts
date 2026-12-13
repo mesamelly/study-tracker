@@ -367,6 +367,7 @@ export function knowledgeProfile(
               : "This specific ability has not been checked. Earlier broad-topic progress is preserved separately.";
     return {
       ...check,
+      topicTitle: owned("concepts", courseId, check.concept_id).title,
       state,
       reason,
       independentAttempts: independent.length,

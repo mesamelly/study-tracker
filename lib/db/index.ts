@@ -24,6 +24,7 @@ for (const [version, filename] of [
   [4, "004_short_practice.sql"],
   [5, "005_slide_annotations.sql"],
   [6, "006_knowledge_checks.sql"],
+  [7, "007_practice_generation.sql"],
 ] as const) {
   // Next.js imports routes in parallel processes. Check under the write lock,
   // so a waiting process sees the migration committed by the first worker.

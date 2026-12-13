@@ -25,6 +25,7 @@ import { isUncertainty } from "@/lib/assessment/short-response";
 import { LectureWorkflow } from "./lecture-workflow";
 import { sessionLectureId } from "@/lib/lecture-navigation";
 import KnowledgeProfile from "./knowledge-profile";
+import { PracticePreparation, AutomaticPractice } from "./practice-preparation";
 export default function Practice() {
   const { data, location, go, task, busy, refresh, ask } = useSG();
   const [selected, setSelected] = useState<string[]>(
@@ -181,29 +182,33 @@ export default function Practice() {
     setAnswers((a) => ({ ...a, [qid]: value }));
   }
   async function generate(nextKind = kind, parentSessionId?: string) {
-    const result = await api("generateAssessment", {
-      courseId: location.course,
-      conceptIds: parentSessionId
-        ? session.practicePlan.scope
-        : customScope
-          ? selected
-          : activeSelected,
-      lectureId: parentSessionId
-        ? session.practicePlan.lectureId
-        : !customScope && lecture
-          ? lecture
-          : undefined,
-      count: mode === "learning" && nextKind === "diagnostic" ? 6 : count,
-      diagnosticVersion: mode === "learning" ? 2 : undefined,
-      mode,
-      kind: nextKind,
-      difficulty,
-      parentSessionId,
-      minutes: mode === "exam" ? minutes : undefined,
-    });
+    const result = await api(
+      mode === "learning" ? "startPractice" : "generateAssessment",
+      {
+        courseId: location.course,
+        conceptIds: parentSessionId
+          ? session.practicePlan.scope
+          : customScope
+            ? selected
+            : activeSelected,
+        lectureId: parentSessionId
+          ? session.practicePlan.lectureId
+          : !customScope && lecture
+            ? lecture
+            : undefined,
+        count: mode === "learning" && nextKind === "diagnostic" ? 6 : count,
+        diagnosticVersion: mode === "learning" ? 2 : undefined,
+        mode,
+        kind: nextKind,
+        difficulty,
+        parentSessionId,
+        minutes: mode === "exam" ? minutes : undefined,
+      },
+    );
     await refresh();
     go({
-      session: result.id,
+      session: mode === "learning" ? undefined : result.id,
+      job: mode === "learning" ? result.id : undefined,
       lecture: parentSessionId
         ? session.practicePlan.lectureId || lecture || undefined
         : lecture || undefined,
@@ -340,13 +345,15 @@ export default function Practice() {
         }
         actions={
           session ? (
-            <Button onClick={() => go({ session: undefined })}>
+            <Button onClick={() => go({ session: undefined, job: undefined })}>
               All practice
             </Button>
           ) : undefined
         }
       />
-      {!session && location.session ? (
+      {location.job ? (
+        <PracticePreparation jobId={location.job} />
+      ) : !session && location.session ? (
         <Loading>Restoring your assessment…</Loading>
       ) : session ? (
         <>
@@ -380,6 +387,10 @@ export default function Practice() {
           )}
           {precisePractice && session.status === "completed" ? (
             <>
+              <AutomaticPractice
+                sessionId={session.id}
+                jobId={session.nextSet?.id}
+              />
               <KnowledgeProfile
                 items={session.knowledgeProfile || []}
                 lectureId={practiceLectureId}
@@ -499,6 +510,15 @@ export default function Practice() {
               </>
             )
           )}
+          {session.generation &&
+            session.generation.status !== "ready" &&
+            session.status === "active" && (
+              <PracticePreparation
+                jobId={session.generation.id}
+                next
+                remaining
+              />
+            )}
           {session.questions.map(
             (q: any, index: number) =>
               (!shortPractice ||

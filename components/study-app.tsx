@@ -168,13 +168,17 @@ export default function StudyApp() {
       next.concept = updates.concept;
       next.thread = updates.thread;
       next.session = updates.session;
+      next.job = updates.job;
     }
     if (updates.view && updates.view !== previous.view) {
       if (updates.view !== "sources") {
         next.source = undefined;
         next.page = undefined;
       }
-      if (updates.view !== "practice") next.session = undefined;
+      if (updates.view !== "practice") {
+        next.session = undefined;
+        next.job = undefined;
+      }
     }
     if (next.view === "home") next = { view: "home" };
     const alias = conceptAliases.current.find(

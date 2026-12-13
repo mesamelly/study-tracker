@@ -23,6 +23,7 @@ export type PracticePlan = {
   difficulty: PracticeDifficulty;
   targets: PracticeTarget[];
   parentSessionId?: string;
+  automaticNext?: boolean;
 };
 
 export function supportingMisconceptionAttempts(

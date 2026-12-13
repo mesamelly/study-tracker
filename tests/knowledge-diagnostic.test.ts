@@ -22,13 +22,14 @@ const {
   completeDiagnostic,
 } = await import("../lib/assessment/diagnostic");
 const {
-  saveQuestion,
   createAssessment,
   publicSession,
   submitAnswer,
   expose,
   validateShortQuestion,
 } = await import("../lib/assessment/engine");
+const { saveReviewedFixture: saveQuestion } =
+  await import("./fixtures/reviewed-question");
 const { skipPracticeQuestion, openAssessmentDiscussion } =
   await import("../lib/assessment/interactions");
 const { planPractice } = await import("../lib/assessment/adaptive");
@@ -527,8 +528,8 @@ test("six-question screening mixes difficulty and response types across specific
 });
 test("questions are tied to their exact ability and cannot transfer credit to another skill or course", async () => {
   const f = await fixture(),
-    check = f.checks[0],
-    target = screeningPlan(f.course, f.concepts).targets[0];
+    target = screeningPlan(f.course, f.concepts).targets[0],
+    check = f.checks.find((check) => check.id === target.knowledgeId)!;
   const choice = input(f, check, {
     format: "single_select",
     options: ["6", "5"],
@@ -732,18 +733,24 @@ test("follow-ups distinguish prerequisite probes, low-confidence confirmations a
   assert.equal(targets[0].knowledgeId, s.plan.targets[0].knowledgeId);
   assert.equal(targets[0].responseStyle, "constructed");
   assert.match(targets[0].reason, /low-confidence/);
+  const applicationIndex = s.plan.targets.findIndex(
+    (target) => target.skill === "application" && target.difficulty !== "easy",
+  );
   run(
     "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
-    JSON.stringify({ index: 4, unsure: {}, confidence: {} }),
+    JSON.stringify({ index: applicationIndex, unsure: {}, confidence: {} }),
     s.id,
   );
-  await answer(f, s.id, s.qids[4], false, 3);
+  await answer(f, s.id, s.qids[applicationIndex], false, 3);
   targets = followupTargets(
     f.course,
     one("SELECT * FROM assessment_sessions WHERE id=?", s.id)!,
   );
   assert.equal(targets[0].purpose, "prerequisite");
-  assert.equal(targets[0].conceptId, s.plan.targets[4].conceptId);
+  assert.equal(
+    targets[0].conceptId,
+    s.plan.targets[applicationIndex].conceptId,
+  );
   assert.ok(
     !knowledgeProfile(f.course, f.concepts, true).some(
       (p) => p.state === "needs_practice",

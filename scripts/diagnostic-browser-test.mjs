@@ -80,7 +80,8 @@ import {createCourse} from './lib/store.ts';
 import {ingestBuffer} from './lib/ingest.ts';
 import {saveCheckInventory} from './lib/assessment/knowledge.ts';
 import {screeningPlan} from './lib/assessment/diagnostic.ts';
-import {saveQuestion,createAssessment} from './lib/assessment/engine.ts';
+import {createAssessment} from './lib/assessment/engine.ts';
+import {saveReviewedFixture as saveQuestion} from './tests/fixtures/reviewed-question.ts';
 const course=createCourse({title:'Diagnostic test course',code:'Test'}),other=createCourse({title:'Independent course'}),lecture=id();
 run('INSERT INTO lectures VALUES(?,?,?,?)',lecture,course,'Lecture 1: Chain rule',0);
 const concepts=Array.from({length:6},(_,i)=>{const cid=id();run('INSERT INTO concepts(id,course_id,lecture_id,title,skills,created_at) VALUES(?,?,?,?,?,?)',cid,course,lecture,'Derivative topic '+(i+1),'["conceptual","application"]',now());return cid;});
@@ -98,7 +99,7 @@ const questions=plan.targets.map(target=>question(checks.find(c=>c.id===target.k
 const session=createAssessment(course,questions,'learning',undefined,plan);
 // Only the isolated test database contains these fixture questions. A real
 // provider is deliberately unavailable, so accidental generation fails visibly.
-for(const check of checks)for(const purpose of ['isolate','prerequisite','confirm','apply'])for(const level of ['easy','medium','hard'])for(const constructed of [true,false])for(let i=0;i<6;i++)question(check,level,purpose,constructed);
+for(const check of checks)for(const purpose of ['screen','isolate','prerequisite','confirm','apply'])for(const level of ['easy','medium','hard'])for(const constructed of [true,false])for(let i=0;i<6;i++)question(check,level,purpose,constructed);
 console.log(JSON.stringify({course,other,lecture,session}));
 `,
     ],
@@ -234,6 +235,90 @@ console.log(JSON.stringify({course,other,lecture,session}));
     });
     await audit(theme);
   }
+  // Finishing prepares a fresh child set while the parent results stay open.
+  await page
+    .getByRole("button", { name: "Start next set", exact: true })
+    .waitFor();
+  const automaticParent = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: fixture.session,
+  });
+  assert.equal(automaticParent.nextSet.status, "ready");
+  const nextId = automaticParent.nextSet.sessionId;
+  assert.notEqual(nextId, fixture.session);
+  await page
+    .getByRole("button", { name: "Start next set", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  for (let index = 0; index < 3; index++) {
+    const child = await action("assessment", {
+        courseId: fixture.course,
+        sessionId: nextId,
+      }),
+      q = child.questions[index];
+    assert.equal(q.solution, null);
+    if (q.format === "numerical")
+      await page.getByLabel("Your answer", { exact: true }).fill("6");
+    else await page.getByRole("radio", { name: "6", exact: true }).check();
+    await page
+      .getByRole("button", { name: "Submit answer", exact: true })
+      .click();
+    if (index < 2) {
+      await page.getByText("Reference solution", { exact: true }).waitFor();
+      await page
+        .getByRole("button", { name: "Next question", exact: true })
+        .click();
+      await page
+        .getByRole("heading", { name: `Question ${index + 2}`, exact: true })
+        .waitFor();
+    }
+  }
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Start next set", exact: true })
+    .waitFor();
+  const completedChild = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: nextId,
+  });
+  assert.equal(completedChild.status, "completed");
+  assert.equal(completedChild.questions.filter((q) => q.submitted).length, 3);
+  assert.ok(completedChild.nextSet.sessionId);
+  await action("finishAssessment", {
+    courseId: fixture.course,
+    sessionId: nextId,
+  });
+  const sameChild = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: nextId,
+  });
+  assert.equal(sameChild.nextSet.id, completedChild.nextSet.id);
+  await page
+    .getByLabel("Prepare my next set automatically", { exact: true })
+    .uncheck();
+  await page.reload();
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  assert.equal(
+    await page
+      .getByLabel("Prepare my next set automatically", { exact: true })
+      .isChecked(),
+    false,
+  );
+  checks.push(
+    "Automatic next sets use submitted performance, complete on the last answer, preserve results and hidden keys, and deduplicate repeated completion; pause persists",
+  );
+  await page.goto(
+    `${url}/?view=practice&course=${fixture.course}&lecture=${fixture.lecture}&session=${fixture.session}`,
+  );
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
   await page.locator(".knowledge-finding summary").first().click();
   await page
     .getByRole("heading", { name: "Supporting evidence", exact: true })
@@ -284,6 +369,37 @@ console.log(JSON.stringify({course,other,lecture,session}));
   );
   checks.push(
     "Specific findings show original evidence and citations; focused practice uses fresh questions for the chosen ability and supports solution discussions",
+  );
+  // A source-versioned unused bank serves the initial diagnostic without a provider.
+  const warmJob = await action("startPractice", {
+    courseId: fixture.course,
+    lectureId: fixture.lecture,
+    kind: "diagnostic",
+    count: 6,
+  });
+  await page.goto(
+    `${url}/?view=practice&course=${fixture.course}&lecture=${fixture.lecture}&job=${warmJob.id}`,
+  );
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  const warmId = new URL(page.url()).searchParams.get("session");
+  assert.ok(warmId);
+  const warm = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: warmId,
+  });
+  assert.equal(warm.generation.status, "ready");
+  assert.equal(warm.questions.length, 6);
+  assert.ok(
+    warm.questions.every((q) => q.solution === null && q.feedback === null),
+  );
+  assert.equal(
+    new Set(warm.practicePlan.targets.map((t) => t.conceptId)).size,
+    6,
+  );
+  checks.push(
+    "Initial preparation job opens a topic-balanced fresh diagnostic from reviewed cache with model credentials disabled",
   );
   await page.setViewportSize({ width: 390, height: 844 });
   const closeTutor = page.getByRole("button", {

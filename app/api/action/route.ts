@@ -40,6 +40,16 @@ import {
 } from "@/lib/assessment/diagnostic";
 import { knowledgeProfile } from "@/lib/assessment/knowledge";
 import {
+  startPracticeJob,
+  queuePracticeJob,
+  publicPracticeJob,
+  resumePracticeJob,
+  pausePracticeJob,
+  completedSet,
+  finishAnsweredSet,
+  currentPracticeJob,
+} from "@/lib/assessment/jobs";
+import {
   advancePractice,
   openAssessmentDiscussion,
   skipPracticeQuestion,
@@ -543,6 +553,53 @@ export async function POST(request: Request) {
         };
         break;
       }
+      case "startPractice": {
+        const c = course(),
+          jobId = startPracticeJob(c, p);
+        void queuePracticeJob(c, jobId);
+        data = publicPracticeJob(c, jobId);
+        break;
+      }
+      case "practiceJob": {
+        const c = course(),
+          jobId = uuid.parse(p.jobId);
+        const job = publicPracticeJob(c, jobId);
+        data = job;
+        if (["queued", "running"].includes(job.status))
+          void queuePracticeJob(c, jobId);
+        break;
+      }
+      case "resumePracticeJob": {
+        const c = course(),
+          jobId = resumePracticeJob(c, uuid.parse(p.jobId));
+        void queuePracticeJob(c, jobId);
+        data = publicPracticeJob(c, jobId);
+        break;
+      }
+      case "pausePracticeJob":
+        data = pausePracticeJob(course(), uuid.parse(p.jobId));
+        break;
+      case "automaticPractice": {
+        const c = course(),
+          enabled = z.boolean().parse(p.enabled);
+        setPreference(`automaticPractice:${c}`, enabled);
+        if (!enabled)
+          for (const job of all(
+            "SELECT id FROM practice_jobs WHERE course_id=? AND parent_session_id IS NOT NULL AND status IN ('queued','running')",
+            c,
+          ))
+            pausePracticeJob(c, job.id);
+        if (enabled && p.sessionId) {
+          const { nextPracticeJob } = await import("@/lib/assessment/jobs");
+          const jobId = nextPracticeJob(c, uuid.parse(p.sessionId));
+          if (jobId) {
+            resumePracticeJob(c, jobId);
+            void queuePracticeJob(c, jobId);
+            data = publicPracticeJob(c, jobId);
+          }
+        }
+        break;
+      }
       case "assessment":
         data = publicSession(course(), uuid.parse(p.sessionId));
         break;
@@ -564,7 +621,11 @@ export async function POST(request: Request) {
       case "prepareDiagnostic": {
         const c = course(),
           sid = uuid.parse(p.sessionId);
-        void queueDiagnosticPreparation(c, sid);
+        const job = currentPracticeJob(c, sid);
+        if (job && ["queued", "running"].includes(job.status))
+          void queuePracticeJob(c, job.id);
+        else if (!job || job.status === "ready")
+          void queueDiagnosticPreparation(c, sid);
         data = publicSession(c, sid);
         break;
       }
@@ -582,8 +643,12 @@ export async function POST(request: Request) {
         const c = course(),
           sid = uuid.parse(p.sessionId);
         data = skipPracticeQuestion(c, sid, uuid.parse(p.questionId));
-        if (isDiagnostic(owned("assessment_sessions", c, sid)))
-          void queueDiagnosticPreparation(c, sid);
+        if (isDiagnostic(owned("assessment_sessions", c, sid))) {
+          const initial = currentPracticeJob(c, sid);
+          if (!initial || initial.status === "ready")
+            void queueDiagnosticPreparation(c, sid);
+        } else finishAnsweredSet(c, sid);
+        data = publicSession(c, sid);
         break;
       }
       case "advancePractice": {
@@ -597,6 +662,10 @@ export async function POST(request: Request) {
               request.signal,
             )
           : advancePractice(c, sid);
+        if (owned("assessment_sessions", c, sid).status === "completed") {
+          completedSet(c, sid);
+          data = publicSession(c, sid);
+        }
         break;
       }
       case "discussSolution":
@@ -675,7 +744,12 @@ export async function POST(request: Request) {
           request.signal,
         );
         if (isDiagnostic(s)) {
-          void queueDiagnosticPreparation(c, s.id);
+          const initial = currentPracticeJob(c, s.id);
+          if (!initial || initial.status === "ready")
+            void queueDiagnosticPreparation(c, s.id);
+          data = publicSession(c, s.id);
+        } else {
+          finishAnsweredSet(c, s.id);
           data = publicSession(c, s.id);
         }
         break;
@@ -684,11 +758,14 @@ export async function POST(request: Request) {
         const c = course();
         const s = owned("assessment_sessions", c, uuid.parse(p.sessionId));
         if (s.status === "completed") {
+          completedSet(c, s.id);
           data = publicSession(c, s.id);
           break;
         }
         if (isDiagnostic(s)) {
-          data = completeDiagnostic(c, s.id);
+          completeDiagnostic(c, s.id);
+          completedSet(c, s.id);
+          data = publicSession(c, s.id);
           break;
         }
         const answers = JSON.parse(s.responses);
@@ -721,6 +798,7 @@ export async function POST(request: Request) {
           now(),
           s.id,
         );
+        completedSet(c, s.id);
         data = publicSession(c, s.id);
         break;
       }

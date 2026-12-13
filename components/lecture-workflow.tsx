@@ -83,7 +83,7 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
               });
               return;
             }
-            const result = await api("generateAssessment", {
+            const result = await api("startPractice", {
               courseId: location.course,
               lectureId,
               kind: "diagnostic",
@@ -97,7 +97,8 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
               view: "practice",
               lecture: lectureId,
               concept: undefined,
-              session: result.id,
+              job: result.id,
+              session: undefined,
             });
           }, "Preparing short questions from this lecture")
         }

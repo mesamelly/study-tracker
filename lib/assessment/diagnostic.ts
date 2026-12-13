@@ -7,6 +7,27 @@ import type {
   PracticeTarget,
   PracticeDifficulty,
 } from "./adaptive";
+import {
+  reviewedQuestionIsCurrent,
+  type GenerationOptions,
+} from "./generation";
+
+function coverage(courseId: string, scope: string[]) {
+  const rows = all(
+    "SELECT k.id,k.concept_id,count(DISTINCT a.id) AS attempts FROM knowledge_checks k LEFT JOIN question_knowledge q ON q.check_id=k.id LEFT JOIN attempts a ON a.question_id=q.question_id WHERE k.course_id=? GROUP BY k.id",
+    courseId,
+  );
+  const counts = new Map(rows.map((row) => [row.id, Number(row.attempts)]));
+  const topics = new Map(
+    scope.map((cid) => [
+      cid,
+      rows
+        .filter((row) => row.concept_id === cid)
+        .reduce((n, row) => n + Number(row.attempts), 0),
+    ]),
+  );
+  return { counts, topics };
+}
 
 export function isDiagnostic(session: Row) {
   return (
@@ -44,6 +65,33 @@ export function screeningPlan(
   ];
   const usedChecks = new Set<string>(),
     usedConcepts = new Set<string>();
+  const history = coverage(courseId, scope);
+  const stretchCoverage = new Map(
+    scope.map((cid) => [
+      cid,
+      profile
+        .filter((check) => check.concept_id === cid)
+        .reduce(
+          (n, check) =>
+            n +
+            check.reasoningLevels.find((level) => level.level === "hard")!
+              .attempted,
+          0,
+        ),
+    ]),
+  );
+  const rounds = all(
+    "SELECT practice_plan FROM assessment_sessions WHERE course_id=? AND status='completed'",
+    courseId,
+  ).filter((s) =>
+    JSON.parse(s.practice_plan).scope?.some((cid: string) =>
+      scope.includes(cid),
+    ),
+  ).length;
+  const rotation = [
+    ...scope.slice(rounds % scope.length),
+    ...scope.slice(0, rounds % scope.length),
+  ];
   const levels = [
     "easy",
     "medium",
@@ -60,32 +108,45 @@ export function screeningPlan(
     scope,
     kind: "diagnostic",
     difficulty: "auto",
-    targets: levels.map((difficulty, index) => {
-      let candidates = ordered.filter((check) => !usedChecks.has(check.id));
-      if (!candidates.length) candidates = [...ordered];
-      const uncovered = candidates.filter(
-        (check) => !usedConcepts.has(check.concept_id),
-      );
-      if (uncovered.length) candidates = uncovered;
-      candidates.sort(
-        (a, b) =>
-          preferences[index].indexOf(a.skill) -
-          preferences[index].indexOf(b.skill),
-      );
-      const check = candidates[0];
-      usedChecks.add(check.id);
-      usedConcepts.add(check.concept_id);
-      return {
-        knowledgeId: check.id,
-        conceptId: check.concept_id,
-        skill: check.skill,
-        focus: check.title,
-        reason: "Sample this specific ability at a distinct reasoning level.",
-        difficulty,
-        purpose: "screen",
-        responseStyle: [1, 4, 5].includes(index) ? "constructed" : "choice",
-      };
-    }),
+    targets: [5, 0, 1, 2, 3, 4]
+      .map((index): PracticeTarget & { slot: number } => {
+        const difficulty = levels[index];
+        let candidates = ordered.filter((check) => !usedChecks.has(check.id));
+        if (!candidates.length) candidates = [...ordered];
+        const uncovered = candidates.filter(
+          (check) => !usedConcepts.has(check.concept_id),
+        );
+        if (uncovered.length) candidates = uncovered;
+        candidates.sort(
+          (a, b) =>
+            (history.topics.get(a.concept_id) || 0) -
+              (history.topics.get(b.concept_id) || 0) ||
+            (difficulty === "hard"
+              ? (stretchCoverage.get(a.concept_id) || 0) -
+                (stretchCoverage.get(b.concept_id) || 0)
+              : 0) ||
+            (history.counts.get(a.id) || 0) - (history.counts.get(b.id) || 0) ||
+            preferences[index].indexOf(a.skill) -
+              preferences[index].indexOf(b.skill) ||
+            rotation.indexOf(a.concept_id) - rotation.indexOf(b.concept_id),
+        );
+        const check = candidates[0];
+        usedChecks.add(check.id);
+        usedConcepts.add(check.concept_id);
+        return {
+          slot: index,
+          knowledgeId: check.id,
+          conceptId: check.concept_id,
+          skill: check.skill,
+          focus: check.title,
+          reason: "Sample this specific ability at a distinct reasoning level.",
+          difficulty,
+          purpose: "screen",
+          responseStyle: [1, 4, 5].includes(index) ? "constructed" : "choice",
+        };
+      })
+      .sort((a, b) => a.slot - b.slot)
+      .map(({ slot, ...target }) => target),
   };
 }
 export function followupTargets(
@@ -217,6 +278,27 @@ export function focusedPlan(
       order[b.state as keyof typeof order] -
       order[a.state as keyof typeof order],
   );
+  const history = coverage(courseId, scope);
+  const chosen: typeof profile = [];
+  const used = new Set<string>();
+  for (let index = 0; index < count; index++) {
+    let candidates = profile.filter((check) => !used.has(check.id));
+    if (!candidates.length) candidates = [...profile];
+    // Reserve a coverage slot alongside adaptive remediation. A topic with
+    // more ability labels must not crowd other topics out of every set.
+    if (!knowledgeIds && index === count - 1 && count > 1)
+      candidates.sort(
+        (a, b) =>
+          Number(chosen.some((c) => c.concept_id === a.concept_id)) -
+            Number(chosen.some((c) => c.concept_id === b.concept_id)) ||
+          (history.topics.get(a.concept_id) || 0) -
+            (history.topics.get(b.concept_id) || 0) ||
+          (history.counts.get(a.id) || 0) - (history.counts.get(b.id) || 0),
+      );
+    const check = candidates[0];
+    chosen.push(check);
+    used.add(check.id);
+  }
   return {
     diagnosticVersion: 2,
     scope,
@@ -224,9 +306,8 @@ export function focusedPlan(
     difficulty,
     parentSessionId,
     lectureId,
-    targets: Array.from({ length: count }, (_, index) => {
-      const check = profile[index % profile.length],
-        weak = ["needs_practice", "possible_gap"].includes(check.state);
+    targets: chosen.map((check) => {
+      const weak = ["needs_practice", "possible_gap"].includes(check.state);
       return {
         knowledgeId: check.id,
         conceptId: check.concept_id,
@@ -236,12 +317,20 @@ export function focusedPlan(
         responseStyle:
           weak && !check.needsApplicationCheck ? "choice" : "constructed",
         difficulty:
-          difficulty === "easier" || (weak && !check.needsApplicationCheck)
+          difficulty === "easier" ||
+          (difficulty === "auto" &&
+            (check.state === "untested" ||
+              (weak && !check.needsApplicationCheck)))
             ? "easy"
             : difficulty === "harder"
               ? "hard"
-              : "medium",
-        reason: check.nextCheck,
+              : check.state === "strength"
+                ? "hard"
+                : "medium",
+        reason:
+          check.state === "untested"
+            ? "Assess an uncovered ability before inferring its level."
+            : check.nextCheck,
       };
     }),
   };
@@ -261,16 +350,18 @@ function unusedQuestion(
   ).find(
     (q) =>
       !reserved.includes(q.id) &&
+      reviewedQuestionIsCurrent(courseId, q.id, target) &&
       (target.responseStyle !== "choice" ||
         ["single_select", "multi_select"].includes(q.format)) &&
       (target.responseStyle !== "constructed" ||
         !["single_select", "multi_select", "true_false"].includes(q.format)),
   )?.id as string | undefined;
 }
-export async function questionsForPlan(
+async function selectQuestionsForPlan(
   courseId: string,
   plan: PracticePlan,
   signal?: AbortSignal,
+  options?: GenerationOptions,
 ) {
   const selected: (string | undefined)[] = [],
     reserved: string[] = [];
@@ -280,6 +371,12 @@ export async function questionsForPlan(
     if (question) reserved.push(question);
   }
   const missing = plan.targets.filter((_, i) => !selected[i]);
+  const missingIndices = plan.targets
+    .map((_, index) => index)
+    .filter((index) => !selected[index]);
+  selected.forEach((qid, index) => {
+    if (qid) options?.onAccepted?.(index, qid);
+  });
   if (missing.length) {
     const generated = await generateQuestions(
       courseId,
@@ -287,12 +384,53 @@ export async function questionsForPlan(
       missing.length,
       signal,
       { ...plan, targets: missing },
+      {
+        ...options,
+        onAccepted(index, qid) {
+          options?.onAccepted?.(missingIndices[index], qid);
+        },
+      },
     );
     let index = 0;
     for (let i = 0; i < selected.length; i++)
       if (!selected[i]) selected[i] = generated[index++];
   }
   return selected as string[];
+}
+const bankRuntime = globalThis as typeof globalThis & {
+  studygraphBankQueues?: Map<string, Promise<void>>;
+};
+const bankQueues = (bankRuntime.studygraphBankQueues ||= new Map());
+export async function questionsForPlan(
+  courseId: string,
+  plan: PracticePlan,
+  signal?: AbortSignal,
+  options?: GenerationOptions,
+) {
+  signal?.throwIfAborted();
+  const previous = bankQueues.get(courseId) || Promise.resolve();
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.catch(() => {}).then(() => held);
+  bankQueues.set(courseId, tail);
+  void tail.then(() => {
+    if (bankQueues.get(courseId) === tail) bankQueues.delete(courseId);
+  });
+  let stop!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    stop = () => reject(signal?.reason);
+    signal?.addEventListener("abort", stop, { once: true });
+  });
+  try {
+    await Promise.race([previous, aborted]);
+    signal?.throwIfAborted();
+    return await selectQuestionsForPlan(courseId, plan, signal, options);
+  } finally {
+    signal?.removeEventListener("abort", stop);
+    release();
+  }
 }
 const runtime = globalThis as typeof globalThis & {
   studygraphDiagnosticJobs?: Map<string, Promise<void>>;
@@ -339,16 +477,9 @@ export function queueDiagnosticPreparation(
         !Object.keys(JSON.parse(current.practice_state).unsure || {}).length
       )
         break;
-      const pool = one(
-        "SELECT count(*) AS n FROM questions q JOIN question_knowledge k ON k.question_id=q.id JOIN knowledge_checks c ON c.id=k.check_id WHERE k.course_id=? AND c.concept_id IN (SELECT value FROM json_each(?)) AND NOT EXISTS(SELECT 1 FROM assessment_sessions s,json_each(s.question_ids) j WHERE s.course_id=? AND j.value=q.id)",
-        courseId,
-        JSON.stringify(plan.scope),
-        courseId,
-      )!.n;
-      if (pool >= 4) break;
       const targets = followupTargets(courseId, current)
         .filter((target) => !unusedQuestion(courseId, target))
-        .slice(0, Math.min(2, 4 - pool));
+        .slice(0, 2);
       if (!targets.length) break;
       await questionsForPlan(courseId, { ...plan, targets }, controller.signal);
     }
@@ -413,6 +544,21 @@ export async function advanceDiagnostic(
     )
   )
     throw new Error("Answer or choose ‘I’m not sure’ before continuing");
+  const initialCount = JSON.parse(session.practice_plan).baselineCount || 6;
+  if (ids.length < initialCount) {
+    const { currentPracticeJob, queuePracticeJob } = await import("./jobs");
+    const job = currentPracticeJob(courseId, sessionId);
+    if (job) {
+      await queuePracticeJob(courseId, job.id);
+      signal?.throwIfAborted();
+      const fresh = owned("assessment_sessions", courseId, sessionId);
+      if (JSON.parse(fresh.question_ids).length > index + 1)
+        return advancePractice(courseId, sessionId);
+      throw new Error(
+        "The next question is still being prepared. Your answer is saved; resume preparation to continue or view your results now.",
+      );
+    }
+  }
   if (ids.length >= 10) return completeDiagnostic(courseId, sessionId);
   await queueDiagnosticPreparation(courseId, sessionId);
   signal?.throwIfAborted();
