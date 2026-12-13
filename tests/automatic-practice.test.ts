@@ -23,7 +23,7 @@ const { generateQuestions, createAssessment, publicSession, submitAnswer } =
 const { reviewedQuestionIsCurrent } =
   await import("../lib/assessment/generation");
 const {
-  startPracticeJob,
+  startPracticeJob: realStartPracticeJob,
   queuePracticeJob,
   publicPracticeJob,
   nextPracticeJob,
@@ -31,6 +31,27 @@ const {
   pausePracticeJob,
   resumePracticeJob,
 } = await import("../lib/assessment/jobs");
+// Retain the old six-question job shape as an explicit restart/backward-
+// compatibility fixture. Current conceptual sessions have separate tests.
+function startPracticeJob(courseId: string, raw: any) {
+  const jobId = realStartPracticeJob(courseId, raw);
+  const job = one("SELECT plan FROM practice_jobs WHERE id=?", jobId)!;
+  if (!job.plan && raw.lectureId && (!raw.kind || raw.kind === "diagnostic")) {
+    const scope = all(
+      "SELECT id FROM concepts WHERE course_id=? AND lecture_id=? ORDER BY rowid",
+      courseId,
+      raw.lectureId,
+    ).map((c) => c.id);
+    const plan = screeningPlan(courseId, scope, raw.lectureId);
+    run(
+      "UPDATE practice_jobs SET plan=?,total=? WHERE id=?",
+      JSON.stringify(plan),
+      plan.targets.length,
+      jobId,
+    );
+  }
+  return jobId;
+}
 
 async function fixture(topicCount = 6) {
   const course = createCourse({ title: "Automatic practice fixture" }),
@@ -86,6 +107,7 @@ async function fixture(topicCount = 6) {
   return { course, other, lecture, concepts };
 }
 type FakeOptions = {
+  conceptualFailure?: boolean;
   reject?: (slot: number, round: number) => boolean;
   actual?: (slot: number, round: number, requested: string) => string;
   wrongNumber?: boolean;
@@ -118,6 +140,7 @@ function fakeProvider(options: FakeOptions = {}) {
         const n = fixtureSequence + 3,
           constructed = packet.target.responseStyle === "constructed";
         questions[packet.slot] = {
+          figurePageId: null,
           prompt: `For synthetic local factors 2 and ${n}, what is their product?`,
           format: constructed ? "numerical" : "single_select",
           options: constructed ? [] : [String(2 * n), String(n + 2), String(n)],
@@ -158,6 +181,8 @@ function fakeProvider(options: FakeOptions = {}) {
         options.actual?.(index, round, target.difficulty) || target.difficulty;
       const rejected = options.reject?.(index, round) || false;
       reviews[slot] = {
+        conceptual: !(options.conceptualFailure && index === 1 && round === 1),
+        selfContained: true,
         correct: !rejected,
         grounded: true,
         unambiguous: true,
@@ -248,6 +273,40 @@ test("a rejected item repairs alone while the other reviewed question is already
     all("SELECT question_id FROM question_reviews WHERE course_id=?", f.course)
       .length,
     2,
+  );
+});
+test("a conceptual-focus rejection repairs only that item even when its mathematical checks pass", async () => {
+  const f = await fixture(),
+    plan = smallPlan(f),
+    provider = fakeProvider({ conceptualFailure: true });
+  const ids = await generateQuestions(
+    f.course,
+    f.concepts,
+    2,
+    undefined,
+    plan,
+    provider,
+  );
+  assert.equal(ids.length, 2);
+  assert.deepEqual(provider.batches, [["slot_0", "slot_1"], ["slot_1"]]);
+});
+test("an informative foundation question can calibrate the diagnostic without repeated difficulty repairs", async () => {
+  const f = await fixture(),
+    { conceptualScreeningPlan } = await import("../lib/assessment/conceptual");
+  const plan = conceptualScreeningPlan(f.course, f.concepts, f.lecture),
+    provider = fakeProvider({ actual: () => "easy" });
+  const ids = await generateQuestions(
+    f.course,
+    f.concepts,
+    1,
+    undefined,
+    plan,
+    provider,
+  );
+  assert.equal(provider.calls, 2);
+  assert.equal(
+    one("SELECT difficulty FROM questions WHERE id=?", ids[0])!.difficulty,
+    "easy",
   );
 });
 test("exhausted repairs preserve accepted work and a later request fills only missing slots", async () => {

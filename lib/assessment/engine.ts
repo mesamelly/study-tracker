@@ -15,6 +15,8 @@ import {
 } from "../retrieval";
 import { getConcept, progressMarkdown } from "../store";
 import { knowledgeProfile } from "./knowledge";
+import { validateConceptualQuestion } from "./question-policy";
+import { conceptualDiagnosticSnapshot } from "./conceptual";
 import {
   planPractice,
   practiceInsights,
@@ -41,6 +43,8 @@ const criterionSchema = z.object({
   skill: z.enum(skills),
 });
 export const questionSchema = z.object({
+  assessmentPolicy: z.literal(3).optional(),
+  figurePageId: z.string().uuid().nullable().optional(),
   knowledgeId: z.string().uuid().nullable().optional(),
   purpose: z
     .enum(["screen", "confirm", "apply", "isolate", "prerequisite"])
@@ -162,6 +166,7 @@ export function validateQuestion(courseId: string, input: unknown) {
 }
 export function saveQuestion(courseId: string, input: unknown) {
   const q = validateQuestion(courseId, input);
+  if (q.assessmentPolicy === 3) validateConceptualQuestion(courseId, q);
   if (q.knowledgeId) {
     const check = owned("knowledge_checks", courseId, q.knowledgeId);
     q.focus = check.title;
@@ -226,12 +231,14 @@ export function saveQuestion(courseId: string, input: unknown) {
     JSON.stringify(q.correctOptions),
     now(),
     provider().name,
-    q.expectedResponse
+    q.expectedResponse || q.figurePageId || q.assessmentPolicy
       ? JSON.stringify({
           focus: q.focus,
           expectedResponse: q.expectedResponse,
           knowledgeId: q.knowledgeId || undefined,
           purpose: q.purpose || undefined,
+          assessmentPolicy: q.assessmentPolicy,
+          figurePageId: q.figurePageId || null,
         })
       : null,
   );
@@ -283,7 +290,9 @@ export function createAssessment(
       : plan?.kind === "diagnostic"
         ? "Short diagnostic"
         : plan
-          ? "Focused practice"
+          ? plan.kind === "random"
+            ? "Random practice"
+            : "Focused practice"
           : "Targeted practice",
     mode,
     JSON.stringify(questionIds),
@@ -338,7 +347,24 @@ export function publicSession(courseId: string, sessionId: string) {
         : null,
     knowledgeProfile:
       !held && plan.diagnosticVersion === 2
-        ? knowledgeProfile(courseId, plan.scope)
+        ? knowledgeProfile(courseId, plan.scope, false, plan.conceptualPolicy)
+        : null,
+    diagnosticProgress:
+      plan.conceptualPolicy === 3 && s.practice_kind === "diagnostic"
+        ? (() => {
+            const snapshot = conceptualDiagnosticSnapshot(courseId, s);
+            return {
+              answered: snapshot.answered,
+              totalConcepts: snapshot.totalConcepts,
+              coveredConcepts: snapshot.coveredConcepts,
+              maxQuestions: snapshot.maxQuestions,
+              targetMinutes: snapshot.targetMinutes,
+              finishReason:
+                s.status === "completed"
+                  ? JSON.parse(s.practice_state).finishReason
+                  : null,
+            };
+          })()
         : null,
     questions: questionIds.map((qid) => {
       const q = owned("questions", courseId, qid);
@@ -375,6 +401,14 @@ export function publicSession(courseId: string, sessionId: string) {
         id: q.id,
         practice: q.practice_meta ? JSON.parse(q.practice_meta) : null,
         prompt: q.prompt,
+        figure:
+          q.practice_meta && JSON.parse(q.practice_meta).figurePageId
+            ? {
+                pageId: JSON.parse(q.practice_meta).figurePageId,
+                url: `/api/figure/${JSON.parse(q.practice_meta).figurePageId}?course=${courseId}`,
+                alt: "Figure for this question",
+              }
+            : null,
         format: q.format,
         difficulty: q.difficulty,
         options: JSON.parse(q.options),

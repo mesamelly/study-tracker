@@ -278,6 +278,7 @@ export function exportCourse(courseId: string) {
     "questions",
     "question_concepts",
     "knowledge_checks",
+    "knowledge_check_policies",
     "knowledge_prerequisites",
     "question_knowledge",
     "question_reviews",

@@ -390,16 +390,191 @@ console.log(JSON.stringify({course,other,lecture,session}));
     sessionId: warmId,
   });
   assert.equal(warm.generation.status, "ready");
-  assert.equal(warm.questions.length, 6);
+  assert.equal(warm.questions.length, 1);
+  assert.equal(warm.practicePlan.conceptualPolicy, 3);
+  assert.ok(warm.practicePlan.diagnosticBudget.maxQuestions <= 12);
   assert.ok(
     warm.questions.every((q) => q.solution === null && q.feedback === null),
   );
+  for (const theme of ["light", "dark"]) {
+    await page.getByLabel("Appearance", { exact: true }).selectOption(theme);
+    await page.screenshot({
+      path: `artifacts/conceptual-diagnostic-${theme}.png`,
+      fullPage: true,
+    });
+    await audit("conceptual-diagnostic-" + theme);
+  }
+  await page.getByRole("radio", { name: "6", exact: true }).check();
+  await page
+    .getByRole("button", { name: "Pause and leave", exact: true })
+    .click();
+  await page.waitForURL((u) => u.searchParams.get("view") === "lecture");
+  const paused = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: warmId,
+  });
+  assert.equal(paused.practiceState.paused, true);
+  assert.equal(paused.questions[0].submitted, false);
+  assert.equal(paused.responses[paused.questions[0].id], "[0]");
+  const draftRevision = (paused.practiceState.draftRevision || Date.now()) + 1;
+  await action("draftAnswers", {
+    courseId: fixture.course,
+    sessionId: warmId,
+    responses: paused.responses,
+    confidence: {},
+    revision: draftRevision,
+  });
+  await action("draftAnswers", {
+    courseId: fixture.course,
+    sessionId: warmId,
+    responses: { [paused.questions[0].id]: "[1]" },
+    confidence: {},
+    revision: draftRevision - 1,
+  });
+  const orderedDraft = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: warmId,
+  });
+  assert.equal(orderedDraft.responses[paused.questions[0].id], "[0]");
+  checks.push(
+    "An older draft arriving late cannot overwrite the latest saved answer",
+  );
+  await page
+    .getByRole("button", { name: "Resume lecture practice", exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("session"), warmId);
   assert.equal(
-    new Set(warm.practicePlan.targets.map((t) => t.conceptId)).size,
-    6,
+    await page.getByRole("radio", { name: "6", exact: true }).isChecked(),
+    true,
+  );
+  let diagnosticResult;
+  for (let index = 0; index < 12; index++) {
+    const current = await action("assessment", {
+      courseId: fixture.course,
+      sessionId: warmId,
+    });
+    if (current.status === "completed") {
+      diagnosticResult = current;
+      break;
+    }
+    const question = current.questions[current.practiceState.index || 0];
+    if (question.format === "numerical")
+      await page.getByLabel("Your answer", { exact: true }).fill("6");
+    else await page.getByRole("radio", { name: "6", exact: true }).check();
+    await page
+      .getByRole("button", { name: "Submit answer", exact: true })
+      .click();
+    const after = await action("assessment", {
+      courseId: fixture.course,
+      sessionId: warmId,
+    });
+    if (after.status === "completed") {
+      diagnosticResult = after;
+      break;
+    }
+    await page
+      .getByRole("button", { name: "Next question", exact: true })
+      .click();
+    await page
+      .getByRole("heading", {
+        name: `Question ${(after.practiceState.index || 0) + 2}`,
+        exact: true,
+      })
+      .waitFor();
+  }
+  assert.ok(diagnosticResult);
+  assert.equal(diagnosticResult.status, "completed");
+  assert.equal(diagnosticResult.diagnosticProgress.coveredConcepts, 6);
+  assert.ok(
+    diagnosticResult.questions.length <=
+      diagnosticResult.practicePlan.diagnosticBudget.maxQuestions,
+  );
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  checks.push(
+    "Adaptive conceptual diagnostic starts with one check, pauses without grading a draft, resumes position, and stops within its lecture-sized question budget",
+  );
+  await page
+    .getByRole("button", { name: "Random practice", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Random practice", exact: true })
+    .waitFor();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  const randomId = new URL(page.url()).searchParams.get("session");
+  const randomSet = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: randomId,
+  });
+  assert.equal(randomSet.practicePlan.kind, "random");
+  assert.equal(
+    new Set(randomSet.practicePlan.targets.map((t) => t.conceptId)).size,
+    3,
+  );
+  for (let index = 0; index < 2; index++) {
+    if (randomSet.questions[index].format === "numerical")
+      await page.getByLabel("Your answer", { exact: true }).fill("6");
+    else await page.getByRole("radio", { name: "6", exact: true }).check();
+    await page
+      .getByRole("button", { name: "Submit answer", exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: "Next question", exact: true })
+      .click();
+    await page
+      .getByRole("heading", { name: `Question ${index + 2}`, exact: true })
+      .waitFor();
+  }
+  await page.getByLabel("Your answer", { exact: true }).fill("2*3");
+  await page.reload();
+  await page
+    .getByRole("heading", { name: "Question 3", exact: true })
+    .waitFor();
+  assert.equal(
+    await page.getByLabel("Your answer", { exact: true }).inputValue(),
+    "2*3",
+  );
+  const unfinished = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: randomId,
+  });
+  assert.equal(unfinished.questions[2].submitted, false);
+  assert.equal(unfinished.status, "active");
+  checks.push(
+    "General random mode samples different concepts and preserves an unfinished typed answer through immediate reload",
+  );
+  await page.goto(
+    `${url}/?view=practice&course=${fixture.course}&lecture=${fixture.lecture}&session=${warmId}`,
+  );
+  await page
+    .getByRole("heading", { name: "Your knowledge profile", exact: true })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "Practise this concept", exact: true })
+    .first()
+    .click();
+  await page
+    .getByRole("heading", { name: "Question 1", exact: true })
+    .waitFor();
+  const conceptSet = await action("assessment", {
+    courseId: fixture.course,
+    sessionId: new URL(page.url()).searchParams.get("session"),
+  });
+  assert.equal(conceptSet.practicePlan.scope.length, 1);
+  assert.ok(
+    conceptSet.practicePlan.targets.every(
+      (t) => t.conceptId === conceptSet.practicePlan.scope[0],
+    ),
   );
   checks.push(
-    "Initial preparation job opens a topic-balanced fresh diagnostic from reviewed cache with model credentials disabled",
+    "Concept practice after diagnostic confines the next set to the chosen concept without changing the completed diagnostic",
   );
   await page.setViewportSize({ width: 390, height: 844 });
   const closeTutor = page.getByRole("button", {

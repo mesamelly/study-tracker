@@ -25,6 +25,11 @@ import { isUncertainty } from "@/lib/assessment/short-response";
 import { LectureWorkflow } from "./lecture-workflow";
 import { sessionLectureId } from "@/lib/lecture-navigation";
 import KnowledgeProfile from "./knowledge-profile";
+import {
+  readPracticeDraft,
+  storePracticeDraft,
+  acknowledgePracticeDraft,
+} from "@/lib/practice-drafts";
 import { PracticePreparation, AutomaticPractice } from "./practice-preparation";
 export default function Practice() {
   const { data, location, go, task, busy, refresh, ask } = useSG();
@@ -56,6 +61,27 @@ export default function Practice() {
     [tick, setTick] = useState(Date.now());
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null),
     initial = useRef(false);
+  const pendingDraft = useRef<any>(null),
+    revision = useRef(0);
+  async function saveCurrentDraft(keepalive = false) {
+    const payload = pendingDraft.current;
+    if (!payload) return;
+    const response = await fetch("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "draftAnswers", payload }),
+      keepalive,
+    });
+    if (!response.ok)
+      throw new Error(
+        "Your draft is saved on this device; retry to synchronize it.",
+      );
+    acknowledgePracticeDraft(
+      payload.courseId,
+      payload.sessionId,
+      payload.revision,
+    );
+  }
   useEffect(() => {
     const lectureId =
       location.lecture ||
@@ -66,6 +92,7 @@ export default function Practice() {
     setSelected(location.concept ? [location.concept] : []);
   }, [location.concept, location.lecture]);
   useEffect(() => {
+    let active = true;
     setSession(null);
     initial.current = false;
     if (location.session)
@@ -74,35 +101,101 @@ export default function Practice() {
         sessionId: location.session,
       })
         .then((s) => {
+          if (!active) return null;
+          if (s.status === "active")
+            return api("resumeAssessment", {
+              courseId: location.course,
+              sessionId: s.id,
+            });
+          return s;
+        })
+        .then((s) => {
+          if (!active || !s) return;
+          const local = readPracticeDraft(location.course!, s.id);
+          const recovered =
+            local &&
+            local.revision > (s.practiceState?.draftRevision || 0) &&
+            s.status === "active";
           setSession(s);
-          setAnswers(s.responses);
-          setConfidence(s.practiceState?.confidence || {});
+          setAnswers({
+            ...s.responses,
+            ...(recovered
+              ? Object.fromEntries(
+                  Object.entries(local.responses).filter(([qid]) =>
+                    s.questions.some(
+                      (q: any) => q.id === qid && !q.submitted && !q.unsure,
+                    ),
+                  ),
+                )
+              : {}),
+          });
+          setConfidence(
+            recovered ? local.confidence : s.practiceState?.confidence || {},
+          );
+          revision.current = Math.max(
+            local?.revision || 0,
+            s.practiceState?.draftRevision || 0,
+          );
           setReviewAnswers(false);
           initial.current = true;
         })
-        .catch((e) =>
-          task(async () => {
-            throw e;
-          }),
+        .catch(
+          (e) =>
+            active &&
+            task(async () => {
+              throw e;
+            }),
         );
+
+    return () => {
+      active = false;
+    };
   }, [location.session, location.course]);
   useEffect(() => {
-    if (!initial.current || !session || session.status !== "active") return;
+    if (
+      !initial.current ||
+      !session ||
+      session.status !== "active" ||
+      session.id !== location.session
+    ) {
+      pendingDraft.current = null;
+      return;
+    }
+    revision.current = Math.max(Date.now(), revision.current + 1);
+    const draft = {
+      responses: answers,
+      confidence,
+      revision: revision.current,
+    };
+    pendingDraft.current = {
+      courseId: location.course,
+      sessionId: session.id,
+      ...draft,
+    };
+    storePracticeDraft(location.course!, session.id, draft);
     if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(
-      () =>
-        api("draftAnswers", {
-          courseId: location.course,
-          sessionId: session.id,
-          responses: answers,
-          confidence,
-        }).catch(() => {}),
-      600,
-    );
+    timer.current = setTimeout(() => {
+      void saveCurrentDraft().catch(() => {});
+    }, 300);
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [answers, confidence]);
+  }, [answers, confidence, session?.id, session?.status]);
+  useEffect(() => {
+    const flush = () => {
+      if (pendingDraft.current) void saveCurrentDraft(true).catch(() => {});
+    };
+    const visibility = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      flush();
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, [location.course, location.session]);
   useEffect(() => {
     if (!session?.deadline) return;
     const interval = setInterval(() => setTick(Date.now()), 1000);
@@ -179,7 +272,18 @@ export default function Practice() {
       )
     : null;
   function setAnswer(qid: string, value: string) {
-    setAnswers((a) => ({ ...a, [qid]: value }));
+    const responses = { ...answers, [qid]: value };
+    setAnswers(responses);
+    if (session?.status === "active") {
+      revision.current = Math.max(Date.now(), revision.current + 1);
+      const draft = { responses, confidence, revision: revision.current };
+      pendingDraft.current = {
+        courseId: location.course,
+        sessionId: session.id,
+        ...draft,
+      };
+      storePracticeDraft(location.course!, session.id, draft);
+    }
   }
   async function generate(nextKind = kind, parentSessionId?: string) {
     const result = await api(
@@ -192,14 +296,14 @@ export default function Practice() {
             ? selected
             : activeSelected,
         lectureId: parentSessionId
-          ? session.practicePlan.lectureId
+          ? session.practicePlan.lectureId || practiceLectureId
           : !customScope && lecture
             ? lecture
             : undefined,
-        count: mode === "learning" && nextKind === "diagnostic" ? 6 : count,
+        count: mode === "learning" && nextKind === "diagnostic" ? 1 : count,
         diagnosticVersion: mode === "learning" ? 2 : undefined,
         mode,
-        kind: nextKind,
+        kind: nextKind === "concepts" ? "targeted" : nextKind,
         difficulty,
         parentSessionId,
         minutes: mode === "exam" ? minutes : undefined,
@@ -268,6 +372,21 @@ export default function Practice() {
     );
     await refresh();
   }
+  async function pauseAndLeave() {
+    if (timer.current) clearTimeout(timer.current);
+    await saveCurrentDraft();
+    await api("pauseAssessment", {
+      courseId: location.course,
+      sessionId: session.id,
+    });
+    await refresh();
+    go({
+      view: practiceLectureId ? "lecture" : "course",
+      lecture: practiceLectureId || undefined,
+      session: undefined,
+      job: undefined,
+    });
+  }
   const neighborhood = location.concept
     ? [
         ...new Set([
@@ -317,13 +436,17 @@ export default function Practice() {
                   ? "Exam mode"
                   : session.practice_kind === "diagnostic"
                     ? "Short diagnostic"
-                    : shortPractice
-                      ? "Focused practice"
-                      : "Learning mode"}
+                    : session.practice_kind === "random"
+                      ? "Random practice"
+                      : shortPractice
+                        ? "Focused practice"
+                        : "Learning mode"}
               </span>
               <span>
                 {quickDiagnostic
-                  ? "6 initial checks, up to 4 follow-ups"
+                  ? session.practicePlan.conceptualPolicy === 3
+                    ? `Up to ${session.practicePlan.diagnosticBudget.maxQuestions} short checks`
+                    : "6 initial checks, up to 4 follow-ups"
                   : `${session.questions.length} questions`}
               </span>
               <span>
@@ -345,9 +468,20 @@ export default function Practice() {
         }
         actions={
           session ? (
-            <Button onClick={() => go({ session: undefined, job: undefined })}>
-              All practice
-            </Button>
+            <div className="actions wrap">
+              {session.status === "active" && (
+                <Button
+                  onClick={() => task(pauseAndLeave, "Saving your place")}
+                >
+                  Pause and leave
+                </Button>
+              )}
+              <Button
+                onClick={() => go({ session: undefined, job: undefined })}
+              >
+                All practice
+              </Button>
+            </div>
           ) : undefined
         }
       />
@@ -367,9 +501,11 @@ export default function Practice() {
           )}
           {quickDiagnostic && session.status === "active" ? (
             <InlineInfoBlock>
-              {currentIndex < 6
-                ? `Initial check ${currentIndex + 1} of 6.`
-                : `Follow-up ${currentIndex - 5} of up to 4.`}{" "}
+              {session.practicePlan.conceptualPolicy === 3
+                ? `Adaptive check ${currentIndex + 1}. ${session.diagnosticProgress?.coveredConcepts || 0} of ${session.practicePlan.scope.length} concepts checked. Up to ${session.practicePlan.diagnosticBudget.maxQuestions} short questions.`
+                : currentIndex < 6
+                  ? `Initial check ${currentIndex + 1} of 6.`
+                  : `Follow-up ${currentIndex - 5} of up to 4.`}{" "}
               Questions use different reasoning levels to locate specific
               strengths and gaps. Feedback and solutions appear when you finish;
               “I’m not sure” records uncertainty without an incorrect answer.
@@ -394,7 +530,15 @@ export default function Practice() {
               <KnowledgeProfile
                 items={session.knowledgeProfile || []}
                 lectureId={practiceLectureId}
+                parentSessionId={session.id}
               />
+              {session.practiceState.finishReason === "question_budget" && (
+                <p className="caption">
+                  The short diagnostic has reached its question budget.
+                  Remaining uncertainties are listed for practice; they are not
+                  marked incorrect.
+                </p>
+              )}
               <div className="actions wrap">
                 <Button
                   primary
@@ -412,6 +556,16 @@ export default function Practice() {
                   {reviewAnswers
                     ? "Hide answers"
                     : "Review answers and solutions"}
+                </Button>
+                <Button
+                  onClick={() =>
+                    task(
+                      () => generate("random", session.id),
+                      "Preparing a mix of concepts",
+                    )
+                  }
+                >
+                  Random practice
                 </Button>
               </div>
             </>
@@ -546,6 +700,11 @@ export default function Practice() {
                     ))}
                   </div>
                   <Markdown>{q.prompt}</Markdown>
+                  {q.figure && (
+                    <figure className="question-figure">
+                      <img src={q.figure.url} alt={q.figure.alt} />
+                    </figure>
+                  )}
                   {["single_select", "multi_select", "true_false"].includes(
                     q.format,
                   ) ? (
@@ -864,11 +1023,14 @@ export default function Practice() {
                           </Button>
                         )}
                       </div>
-                      <div className="citation-list">
-                        {q.citations.map((citation: string, i: number) => (
-                          <Markdown key={i}>{citation}</Markdown>
-                        ))}
-                      </div>
+                      <details>
+                        <summary>Source references</summary>
+                        <div className="citation-list">
+                          {q.citations.map((citation: string, i: number) => (
+                            <Markdown key={i}>{citation}</Markdown>
+                          ))}
+                        </div>
+                      </details>
                     </details>
                   )}
                 </article>
@@ -877,6 +1039,8 @@ export default function Practice() {
           {shortPractice &&
             session.status === "active" &&
             (currentIndex < session.questions.length - 1 ||
+              (quickDiagnostic &&
+                session.practicePlan.conceptualPolicy === 3) ||
               (quickDiagnostic && session.questions.length < 10)) && (
               <Button
                 primary
@@ -889,7 +1053,9 @@ export default function Practice() {
                 }
                 onClick={() => task(nextQuestion, "Saving your place")}
               >
-                {quickDiagnostic && currentIndex >= 5
+                {quickDiagnostic &&
+                !session.practicePlan.conceptualPolicy &&
+                currentIndex >= 5
                   ? "Next diagnostic check"
                   : "Next question"}
               </Button>
@@ -913,7 +1079,9 @@ export default function Practice() {
                 onClick={() => task(finish, "Completing assessment")}
               >
                 {quickDiagnostic
-                  ? "See my knowledge profile"
+                  ? session.practicePlan.conceptualPolicy === 3
+                    ? "Finish diagnostic"
+                    : "See my knowledge profile"
                   : session.mode === "exam"
                     ? "Complete examination and view feedback"
                     : shortPractice
@@ -975,9 +1143,11 @@ export default function Practice() {
             <div className="practice-setup">
               <SectionHeaderBlock>Choose what to practise</SectionHeaderBlock>
               <p>
-                Start with six short checks at varied difficulty, followed by up
-                to four questions that investigate your answers. Multiple
-                choice, one value, or one or two sentences are enough.
+                Start with a brief adaptive diagnostic aimed at about five to
+                eight minutes of answering. It samples each main concept and
+                asks only useful clarifying checks, within a lecture-sized
+                question budget. Pause at any question. Then practise selected
+                concepts or try a random mix.
               </p>
               <div className="form-grid">
                 <Field label="Scope">
@@ -1025,13 +1195,23 @@ export default function Practice() {
                   <Field label="Practice goal">
                     <select
                       value={kind}
-                      onChange={(e) => setKind(e.target.value)}
+                      onChange={(e) => {
+                        setKind(e.target.value);
+                        if (e.target.value === "concepts") {
+                          setCustomScope(true);
+                          setSelected([]);
+                        } else setCustomScope(false);
+                      }}
                     >
                       <option value="diagnostic">
                         Quick diagnostic: map my knowledge
                       </option>
                       <option value="targeted">
-                        Focus on gaps from earlier answers
+                        Adaptive practice: focus on gaps
+                      </option>
+                      <option value="concepts">Specific concepts</option>
+                      <option value="random">
+                        Random practice: mix concepts
                       </option>
                     </select>
                   </Field>
@@ -1071,7 +1251,10 @@ export default function Practice() {
                   </Field>
                 )}
               </div>
-              <details className="advanced-practice-scope">
+              <details
+                className="advanced-practice-scope"
+                open={kind === "concepts" || undefined}
+              >
                 <summary>Choose specific assessment topics (optional)</summary>
                 <div className="actions wrap">
                   <Button

@@ -37,7 +37,10 @@ import {
   newKnowledgePlan,
   questionsForPlan,
   queueDiagnosticPreparation,
+  pauseDiagnosticPreparation,
 } from "@/lib/assessment/diagnostic";
+import { conceptualDiagnosticSnapshot } from "@/lib/assessment/conceptual";
+import { saveAssessmentDraft } from "@/lib/assessment/drafts";
 import { knowledgeProfile } from "@/lib/assessment/knowledge";
 import {
   startPracticeJob,
@@ -615,7 +618,7 @@ export async function POST(request: Request) {
               .array(uuid)
               .max(100)
               .parse(p.conceptIds || []);
-        data = knowledgeProfile(c, scope);
+        data = knowledgeProfile(c, scope, false, 3);
         break;
       }
       case "prepareDiagnostic": {
@@ -644,6 +647,16 @@ export async function POST(request: Request) {
           sid = uuid.parse(p.sessionId);
         data = skipPracticeQuestion(c, sid, uuid.parse(p.questionId));
         if (isDiagnostic(owned("assessment_sessions", c, sid))) {
+          const current = owned("assessment_sessions", c, sid);
+          if (JSON.parse(current.practice_plan).conceptualPolicy === 3) {
+            const snapshot = conceptualDiagnosticSnapshot(c, current);
+            if (snapshot.complete) {
+              completeDiagnostic(c, sid, snapshot.reason);
+              completedSet(c, sid);
+              data = publicSession(c, sid);
+              break;
+            }
+          }
           const initial = currentPracticeJob(c, sid);
           if (!initial || initial.status === "ready")
             void queueDiagnosticPreparation(c, sid);
@@ -683,43 +696,37 @@ export async function POST(request: Request) {
         data = { id: createAssessment(course(), [uuid.parse(p.questionId)]) };
         break;
       case "draftAnswers": {
-        const s = owned(
-          "assessment_sessions",
-          course(),
-          uuid.parse(p.sessionId),
-        );
-        const responses = z
-          .record(z.string(), z.string().max(100000))
-          .parse(p.responses);
-        if (
-          Object.keys(responses).some(
-            (k) => !JSON.parse(s.question_ids).includes(k),
-          )
-        )
-          throw new Error("Invalid draft");
-        if (s.status !== "active") throw new Error("Session has ended");
-        run(
-          "UPDATE assessment_sessions SET responses=? WHERE id=?",
-          JSON.stringify(responses),
-          s.id,
-        );
-        if (p.confidence) {
-          const confidence = z
-            .record(uuid, z.number().int().min(1).max(3))
-            .parse(p.confidence);
-          if (
-            Object.keys(confidence).some(
-              (key) => !JSON.parse(s.question_ids).includes(key),
-            )
-          )
-            throw new Error("Invalid confidence question");
+        saveAssessmentDraft(course(), uuid.parse(p.sessionId), p);
+        data = true;
+        break;
+      }
+      case "pauseAssessment": {
+        const c = course(),
+          s = owned("assessment_sessions", c, uuid.parse(p.sessionId));
+        if (s.status === "active") {
           run(
             "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
-            JSON.stringify({ ...JSON.parse(s.practice_state), confidence }),
+            JSON.stringify({ ...JSON.parse(s.practice_state), paused: true }),
             s.id,
           );
+          pauseDiagnosticPreparation(c, s.id);
+          const initial = currentPracticeJob(c, s.id);
+          if (initial && initial.status !== "ready")
+            pausePracticeJob(c, initial.id);
         }
-        data = true;
+        data = publicSession(c, s.id);
+        break;
+      }
+      case "resumeAssessment": {
+        const c = course(),
+          s = owned("assessment_sessions", c, uuid.parse(p.sessionId));
+        if (s.status === "active")
+          run(
+            "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
+            JSON.stringify({ ...JSON.parse(s.practice_state), paused: false }),
+            s.id,
+          );
+        data = publicSession(c, s.id);
         break;
       }
       case "expose":
@@ -744,6 +751,18 @@ export async function POST(request: Request) {
           request.signal,
         );
         if (isDiagnostic(s)) {
+          if (JSON.parse(s.practice_plan).conceptualPolicy === 3) {
+            const snapshot = conceptualDiagnosticSnapshot(
+              c,
+              owned("assessment_sessions", c, s.id),
+            );
+            if (snapshot.complete) {
+              completeDiagnostic(c, s.id, snapshot.reason);
+              completedSet(c, s.id);
+              data = publicSession(c, s.id);
+              break;
+            }
+          }
           const initial = currentPracticeJob(c, s.id);
           if (!initial || initial.status === "ready")
             void queueDiagnosticPreparation(c, s.id);

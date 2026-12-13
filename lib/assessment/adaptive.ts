@@ -1,7 +1,7 @@
 import { all, owned, type Row } from "../db";
 import { skillLabels, type Skill } from "../types";
 
-export type PracticeKind = "diagnostic" | "targeted" | "exam";
+export type PracticeKind = "diagnostic" | "targeted" | "random" | "exam";
 export type PracticeDifficulty = "auto" | "easier" | "harder";
 export type PracticeTarget = {
   knowledgeId?: string;
@@ -12,6 +12,7 @@ export type PracticeTarget = {
   focus: string;
   reason: string;
   difficulty: "easy" | "medium" | "hard";
+  allowedDifficultyLevels?: ("easy" | "medium" | "hard")[];
 };
 export type PracticePlan = {
   diagnosticVersion?: 2;
@@ -24,6 +25,8 @@ export type PracticePlan = {
   targets: PracticeTarget[];
   parentSessionId?: string;
   automaticNext?: boolean;
+  conceptualPolicy?: 3;
+  diagnosticBudget?: { maxQuestions: number; targetMinutes: number };
 };
 
 export function supportingMisconceptionAttempts(

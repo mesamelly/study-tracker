@@ -80,9 +80,10 @@ export function PracticePreparation({
           />
           {next && !remaining && (
             <p className="caption">
-              Your completed answers guide this set. It includes focused checks
-              and coverage of other topics. Your results and solutions remain
-              available below.
+              {job.kind === "random"
+                ? "This set mixes lecture concepts independently of weakness ranking."
+                : "Your completed answers guide this set, with focused checks and coverage of other topics."}{" "}
+              Your results and solutions remain available below.
             </p>
           )}
           {job.error && <InlineInfoBlock>{job.error}</InlineInfoBlock>}

@@ -23,6 +23,7 @@ export type ProviderEvent =
   | { type: "status"; text: string };
 export interface TutorProvider {
   name: string;
+  canInspectFigures?: boolean;
   stream(request: ProviderRequest): AsyncGenerator<ProviderEvent>;
 }
 export function providerStatus() {
@@ -62,6 +63,7 @@ export function providerStatus() {
 }
 class CodexProvider implements TutorProvider {
   name = "codex";
+  canInspectFigures = true;
   async *stream(request: ProviderRequest): AsyncGenerator<ProviderEvent> {
     const directory = path.join(workspace, request.courseId);
     fs.mkdirSync(directory, { recursive: true });

@@ -416,6 +416,11 @@ test("repeated invalid diagnostic maps stop with actionable feedback and leave s
     f.concepts[2],
   );
   run(
+    "DELETE FROM knowledge_check_policies WHERE check_id IN (SELECT id FROM knowledge_checks WHERE concept_id IN (?,?))",
+    f.concepts[1],
+    f.concepts[2],
+  );
+  run(
     "DELETE FROM knowledge_checks WHERE concept_id IN (?,?)",
     f.concepts[1],
     f.concepts[2],

@@ -691,7 +691,9 @@ try {
     const practicePlan=planPractice(course,[concept],3);practicePlan.lectureId=lecture;
     const questions=Array.from({length:3},(_,index)=>saveQuestion(course,{prompt:'If the local factors are 2 and 3, what is their product? Check '+(index+1)+'.',conceptIds:[concept],format:'numerical',difficulty:'easy',family:'lecture-practice-'+index,options:[],solution:'The local product is 2 times 3, or 6.',rubric:[{id:'multiply',description:'Compute the local derivative product',points:1,conceptId:concept,skill:'application'}],hints:[],citations:['[Slides](/?course='+course+'&view=sources&source='+plan.pages[0].source_id+'&page=1)'],numericAnswer:6,tolerance:0,unit:null,correctOptions:[],focus:'Local derivative products',expectedResponse:'one_value'}));
     const practiceId=createAssessment(course,questions,'learning',undefined,practicePlan);
-    console.log(JSON.stringify({lecture,concept,practiceId,transcriptId:transcript.id,pages:plan.pages.map(p=>p.id)}));
+    const figureQuestion=saveQuestion(course,{assessmentPolicy:3,figurePageId:plan.pages[0].id,prompt:'Which local operation combines the changes in the included image?',conceptIds:[concept],format:'single_select',difficulty:'easy',family:'original-figure-browser-fixture',options:['Multiply local factors','Ignore local factors'],solution:'Compose the local changes by multiplying their factors.',rubric:[{id:'compose',description:'Identify local factor composition',points:1,conceptId:concept,skill:'application'}],hints:[],citations:['[Source](/?course='+course+'&view=sources&source='+plan.pages[0].source_id+'&page=1)'],numericAnswer:null,tolerance:null,unit:null,correctOptions:[0],focus:'Local composition',expectedResponse:'choice'});
+    const figureSessionId=createAssessment(course,[figureQuestion]);
+    console.log(JSON.stringify({lecture,concept,practiceId,figureSessionId,transcriptId:transcript.id,pages:plan.pages.map(p=>p.id)}));
   `,
     ],
     { cwd, env, encoding: "utf8" },
@@ -902,6 +904,30 @@ try {
   assert.equal(
     await slidePage.getByLabel("Your answer", { exact: true }).inputValue(),
     "6",
+  );
+  await slidePage.goto(
+    `${url}/?view=practice&course=${courseId}&lecture=${slides.lecture}&session=${slides.figureSessionId}`,
+  );
+  const questionFigure = slidePage.getByRole("img", {
+    name: "Figure for this question",
+    exact: true,
+  });
+  await questionFigure.waitFor();
+  await questionFigure.evaluate((img) => img.decode());
+  assert.ok(await questionFigure.evaluate((img) => img.naturalWidth > 0));
+  for (const theme of ["light", "dark"]) {
+    await slidePage
+      .getByLabel("Appearance", { exact: true })
+      .selectOption(theme);
+    await screenshot(slidePage, "question-figure-" + theme);
+    await audit(slidePage, "question-figure-" + theme);
+  }
+  assert.equal(
+    await slidePage.getByText("Reference solution", { exact: true }).count(),
+    0,
+  );
+  checks.push(
+    "A visual question embeds its original course image directly while withholding the answer key",
   );
   const lectureAssessment = await action("assessment", {
     courseId,

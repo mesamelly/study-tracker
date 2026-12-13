@@ -20,7 +20,8 @@ export const practiceInputSchema = z.object({
   lectureId: z.string().uuid().optional(),
   conceptIds: z.array(z.string().uuid()).min(1).max(100).optional(),
   knowledgeIds: z.array(z.string().uuid()).min(1).max(32).optional(),
-  kind: z.enum(["diagnostic", "targeted"]).default("diagnostic"),
+  kind: z.enum(["diagnostic", "targeted", "random"]).default("diagnostic"),
+  policyVersion: z.literal(3).default(3),
   count: z.number().int().min(1).max(6).default(3),
   difficulty: z.enum(["auto", "easier", "harder"]).default("auto"),
   parentSessionId: z.string().uuid().optional(),
@@ -54,6 +55,7 @@ export function publicPracticeJob(courseId: string, jobId: string) {
     total: job.total,
     sessionId: job.session_id,
     parentSessionId: job.parent_session_id,
+    kind: JSON.parse(job.input).kind,
     error: job.error,
     elapsedSeconds: Math.max(
       0,
@@ -77,8 +79,10 @@ export function startPracticeJob(
   for (const cid of input.conceptIds || []) owned("concepts", courseId, cid);
   for (const kid of input.knowledgeIds || [])
     owned("knowledge_checks", courseId, kid);
-  if (input.kind === "diagnostic") input.count = 6;
-  if (input.lectureId && !input.knowledgeIds) input.conceptIds = undefined;
+  if (input.kind === "diagnostic") input.count = 1;
+  if (input.lectureId && input.kind !== "targeted")
+    input.conceptIds = undefined;
+  let linkedParent = input.parentSessionId || null;
   if (!input.lectureId && !input.conceptIds?.length && !input.parentSessionId)
     throw new Error("Choose a lecture or topic first.");
   if (input.parentSessionId) {
@@ -90,11 +94,34 @@ export function startPracticeJob(
     if (parent.status !== "completed")
       throw new Error("Complete the current set first.");
     const previous = one(
-      "SELECT id FROM practice_jobs WHERE course_id=? AND parent_session_id=?",
+      "SELECT * FROM practice_jobs WHERE course_id=? AND parent_session_id=?",
       courseId,
       parent.id,
     );
-    if (previous) return previous.id as string;
+    if (previous) {
+      const prior = JSON.parse(previous.input),
+        parentPlan = JSON.parse(parent.practice_plan);
+      const sameScope =
+        !input.conceptIds ||
+        JSON.stringify([...input.conceptIds].sort()) ===
+          JSON.stringify([...parentPlan.scope].sort());
+      const reusable =
+        !previous.session_id ||
+        owned("assessment_sessions", courseId, previous.session_id).status ===
+          "active";
+      if (
+        reusable &&
+        prior.kind === input.kind &&
+        prior.difficulty === input.difficulty &&
+        prior.count === input.count &&
+        sameScope &&
+        !input.knowledgeIds
+      )
+        return previous.id as string;
+      linkedParent = null;
+      if (["queued", "running"].includes(previous.status))
+        pausePracticeJob(courseId, previous.id);
+    }
   }
   const key = requestKey || `initial:${JSON.stringify(input)}`;
   const old = one(
@@ -115,9 +142,9 @@ export function startPracticeJob(
     jobId,
     courseId,
     old ? `${key}:${jobId}` : key,
-    input.parentSessionId || null,
+    linkedParent,
     JSON.stringify(input),
-    input.kind === "diagnostic" ? 6 : input.count,
+    input.kind === "diagnostic" ? 1 : input.count,
     now(),
     now(),
   );
@@ -126,7 +153,7 @@ export function startPracticeJob(
       "SELECT id FROM practice_jobs WHERE course_id=? AND (request_key=? OR parent_session_id=?)",
       courseId,
       old ? `${key}:${jobId}` : key,
-      input.parentSessionId || null,
+      linkedParent,
     )!.id as string;
   return jobId;
 }
@@ -171,7 +198,7 @@ export function nextPracticeJob(courseId: string, sessionId: string) {
     courseId,
     {
       parentSessionId: sessionId,
-      kind: "targeted",
+      kind: plan.kind === "random" ? "random" : "targeted",
       count: 3,
       difficulty: "auto",
     },
@@ -243,7 +270,10 @@ export async function preparePracticeJob(
         : null;
       const parentPlan = parent ? JSON.parse(parent.practice_plan) : null;
       const scope =
-        parentPlan?.scope ||
+        input.conceptIds ||
+        (input.kind === "random" && input.lectureId
+          ? await lecturePracticeScope(courseId, input.lectureId, abort.signal)
+          : parentPlan?.scope) ||
         (input.lectureId
           ? await lecturePracticeScope(courseId, input.lectureId, abort.signal)
           : input.conceptIds!);
@@ -257,6 +287,7 @@ export async function preparePracticeJob(
         input.parentSessionId,
         abort.signal,
         input.knowledgeIds,
+        3,
       );
       plan.automaticNext = true;
       update(courseId, jobId, {
@@ -278,6 +309,13 @@ export async function preparePracticeJob(
           abort.signal.throwIfAborted();
         }
         let sessionId = job.session_id;
+        readyIds.forEach((qid, index) => {
+          plan!.targets[index].difficulty = owned(
+            "questions",
+            courseId,
+            qid,
+          ).difficulty;
+        });
         const done = readyIds.length === plan!.targets.length;
         if (
           !sessionId &&
@@ -301,6 +339,7 @@ export async function preparePracticeJob(
         }
         update(courseId, jobId, {
           session_id: sessionId,
+          plan: JSON.stringify(plan),
           question_ids: JSON.stringify(readyIds),
           completed: readyIds.length,
           status: done ? "ready" : "running",

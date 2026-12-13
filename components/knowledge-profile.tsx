@@ -13,9 +13,11 @@ const labels: Record<string, string> = {
 export default function KnowledgeProfile({
   items,
   lectureId,
+  parentSessionId,
 }: {
   items: any[];
   lectureId?: string;
+  parentSessionId?: string;
 }) {
   const { location, go, task, refresh, busy } = useSG();
   const [filter, setFilter] = useState("findings");
@@ -46,6 +48,25 @@ export default function KnowledgeProfile({
       priority[a.state as keyof typeof priority] -
       priority[b.state as keyof typeof priority],
   );
+  async function practiseConcept(conceptId: string) {
+    const result = await api("startPractice", {
+      courseId: location.course,
+      lectureId,
+      conceptIds: [conceptId],
+      parentSessionId,
+      kind: "targeted",
+      count: 3,
+      difficulty: "auto",
+    });
+    await refresh();
+    go({
+      view: "practice",
+      lecture: lectureId,
+      concept: undefined,
+      session: undefined,
+      job: result.id,
+    });
+  }
   return (
     <section
       className="knowledge-profile"
@@ -87,7 +108,23 @@ export default function KnowledgeProfile({
       )}
       {topics.map((topic) => (
         <section className="knowledge-topic" key={topic.id}>
-          <SectionHeaderBlock>{topic.title}</SectionHeaderBlock>
+          <SectionHeaderBlock
+            actions={
+              <Button
+                disabled={!!busy}
+                onClick={() =>
+                  task(
+                    () => practiseConcept(topic.id),
+                    "Preparing concept practice",
+                  )
+                }
+              >
+                Practise this concept
+              </Button>
+            }
+          >
+            {topic.title}
+          </SectionHeaderBlock>
           <p className="caption">
             {
               items.filter(
@@ -161,6 +198,7 @@ export default function KnowledgeProfile({
                           courseId: location.course,
                           lectureId,
                           conceptIds: [item.concept_id],
+                          parentSessionId,
                           knowledgeIds: [item.id],
                           diagnosticVersion: 2,
                           count: 3,

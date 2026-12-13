@@ -2,6 +2,12 @@ import { all, now, one, owned, run, sqlite, type Row } from "../db";
 import { checksFor, knowledgeProfile, prepareChecks } from "./knowledge";
 import { generateQuestions, publicSession } from "./engine";
 import { advancePractice } from "./interactions";
+import {
+  conceptualScreeningPlan,
+  conceptualLookaheadTargets,
+  nextConceptualTarget,
+  randomPracticePlan,
+} from "./conceptual";
 import type {
   PracticePlan,
   PracticeTarget,
@@ -156,6 +162,10 @@ export function followupTargets(
   const plan = JSON.parse(session.practice_plan) as PracticePlan,
     ids = JSON.parse(session.question_ids) as string[],
     state = JSON.parse(session.practice_state);
+  if (plan.conceptualPolicy === 3) {
+    const target = nextConceptualTarget(courseId, plan, session);
+    return target ? [target] : [];
+  }
   const profile = knowledgeProfile(courseId, plan.scope, true);
   const asked = all(
     "SELECT k.check_id,q.id FROM question_knowledge k JOIN questions q ON q.id=k.question_id JOIN json_each(?) j ON j.value=q.id WHERE k.course_id=?",
@@ -260,10 +270,14 @@ export function focusedPlan(
   parentSessionId?: string,
   lectureId?: string,
   knowledgeIds?: string[],
+  policyVersion?: number,
 ): PracticePlan {
-  const profile = knowledgeProfile(courseId, scope).filter(
-    (check) => !knowledgeIds || knowledgeIds.includes(check.id),
-  );
+  const profile = knowledgeProfile(
+    courseId,
+    scope,
+    false,
+    policyVersion,
+  ).filter((check) => !knowledgeIds || knowledgeIds.includes(check.id));
   if (!profile.length)
     throw new Error("Prepare specific knowledge checks first");
   const order = {
@@ -341,15 +355,19 @@ function unusedQuestion(
   reserved: string[] = [],
 ) {
   return all(
-    "SELECT q.id,q.format FROM questions q JOIN question_knowledge k ON k.question_id=q.id WHERE k.course_id=? AND k.check_id=? AND q.difficulty=? AND json_extract(q.practice_meta,'$.purpose')=? AND NOT EXISTS(SELECT 1 FROM assessment_sessions s,json_each(s.question_ids) j WHERE s.course_id=? AND j.value=q.id) ORDER BY q.validated_at",
+    "SELECT q.id,q.format,q.difficulty FROM questions q JOIN question_knowledge k ON k.question_id=q.id WHERE k.course_id=? AND k.check_id=? AND (? OR q.difficulty=?) AND json_extract(q.practice_meta,'$.purpose')=? AND NOT EXISTS(SELECT 1 FROM assessment_sessions s,json_each(s.question_ids) j WHERE s.course_id=? AND j.value=q.id) ORDER BY CASE WHEN q.difficulty=? THEN 0 ELSE 1 END,q.validated_at",
     courseId,
     target.knowledgeId,
+    Number(!!target.allowedDifficultyLevels),
     target.difficulty,
     target.purpose,
     courseId,
+    target.difficulty,
   ).find(
     (q) =>
       !reserved.includes(q.id) &&
+      (!target.allowedDifficultyLevels ||
+        target.allowedDifficultyLevels.includes(q.difficulty)) &&
       reviewedQuestionIsCurrent(courseId, q.id, target) &&
       (target.responseStyle !== "choice" ||
         ["single_select", "multi_select"].includes(q.format)) &&
@@ -451,7 +469,11 @@ export function queueDiagnosticPreparation(
   sessionId: string,
 ) {
   const session = owned("assessment_sessions", courseId, sessionId);
-  if (!isDiagnostic(session) || session.status !== "active")
+  if (
+    !isDiagnostic(session) ||
+    session.status !== "active" ||
+    JSON.parse(session.practice_state).paused
+  )
     return Promise.resolve();
   const key = `${courseId}:${sessionId}`;
   if (jobs.has(key)) return jobs.get(key)!;
@@ -467,17 +489,26 @@ export function queueDiagnosticPreparation(
       const current = owned("assessment_sessions", courseId, sessionId);
       if (current.status !== "active") break;
       const plan = JSON.parse(current.practice_plan) as PracticePlan;
-      if (JSON.parse(current.question_ids).length >= 10) break;
+      if (
+        !plan.conceptualPolicy &&
+        JSON.parse(current.question_ids).length >= 10
+      )
+        break;
       const attempts = one(
         "SELECT count(*) AS n FROM attempts WHERE session_id=?",
         sessionId,
       )!.n;
       if (
+        !plan.conceptualPolicy &&
         !attempts &&
         !Object.keys(JSON.parse(current.practice_state).unsure || {}).length
       )
         break;
-      const targets = followupTargets(courseId, current)
+      const targets = (
+        plan.conceptualPolicy === 3
+          ? conceptualLookaheadTargets(courseId, current)
+          : followupTargets(courseId, current)
+      )
         .filter((target) => !unusedQuestion(courseId, target))
         .slice(0, 2);
       if (!targets.length) break;
@@ -499,10 +530,22 @@ export function queueDiagnosticPreparation(
   jobs.set(key, job);
   return job;
 }
-export function completeDiagnostic(courseId: string, sessionId: string) {
+export function completeDiagnostic(
+  courseId: string,
+  sessionId: string,
+  reason = "finished_early",
+) {
   const session = owned("assessment_sessions", courseId, sessionId);
   if (!isDiagnostic(session)) throw new Error("This is not a quick diagnostic");
   aborts.get(`${courseId}:${sessionId}`)?.abort();
+  run(
+    "UPDATE assessment_sessions SET practice_state=? WHERE id=?",
+    JSON.stringify({
+      ...JSON.parse(session.practice_state),
+      finishReason: reason,
+    }),
+    sessionId,
+  );
   run(
     "UPDATE assessment_sessions SET status='completed',completed_at=? WHERE course_id=? AND id=? AND status='active'",
     now(),
@@ -510,6 +553,13 @@ export function completeDiagnostic(courseId: string, sessionId: string) {
     sessionId,
   );
   return publicSession(courseId, sessionId);
+}
+export function pauseDiagnosticPreparation(
+  courseId: string,
+  sessionId: string,
+) {
+  owned("assessment_sessions", courseId, sessionId);
+  aborts.get(`${courseId}:${sessionId}`)?.abort();
 }
 export async function advanceDiagnostic(
   courseId: string,
@@ -519,6 +569,9 @@ export async function advanceDiagnostic(
 ) {
   let session = owned("assessment_sessions", courseId, sessionId);
   if (!isDiagnostic(session)) throw new Error("This is not a quick diagnostic");
+  if (JSON.parse(session.practice_plan).conceptualPolicy === 3) {
+    return advanceConceptualDiagnostic(courseId, sessionId, questionId, signal);
+  }
   const ids = JSON.parse(session.question_ids),
     state = JSON.parse(session.practice_state),
     index = state.index || 0;
@@ -598,13 +651,14 @@ export async function advanceDiagnostic(
 export async function newKnowledgePlan(
   courseId: string,
   scope: string[],
-  kind: "diagnostic" | "targeted",
+  kind: "diagnostic" | "targeted" | "random",
   count: number,
   difficulty: PracticeDifficulty,
   lectureId?: string,
   parentSessionId?: string,
   signal?: AbortSignal,
   knowledgeIds?: string[],
+  policyVersion?: 3,
 ) {
   for (const checkId of knowledgeIds || []) {
     if (
@@ -612,16 +666,95 @@ export async function newKnowledgePlan(
     )
       throw new Error("Knowledge check is outside the selected scope");
   }
-  await prepareChecks(courseId, scope, signal);
+  await prepareChecks(courseId, scope, signal, undefined, policyVersion);
+  if (kind === "random")
+    return randomPracticePlan(
+      courseId,
+      scope,
+      count,
+      difficulty,
+      parentSessionId,
+      lectureId,
+    );
+  if (kind === "diagnostic" && policyVersion === 3)
+    return conceptualScreeningPlan(courseId, scope, lectureId);
   return kind === "diagnostic"
     ? screeningPlan(courseId, scope, lectureId)
-    : focusedPlan(
-        courseId,
-        scope,
-        count,
-        difficulty,
-        parentSessionId,
-        lectureId,
-        knowledgeIds,
-      );
+    : {
+        ...focusedPlan(
+          courseId,
+          scope,
+          count,
+          difficulty,
+          parentSessionId,
+          lectureId,
+          knowledgeIds,
+          policyVersion,
+        ),
+        ...(policyVersion ? { conceptualPolicy: policyVersion } : {}),
+      };
+}
+
+async function advanceConceptualDiagnostic(
+  courseId: string,
+  sessionId: string,
+  questionId: string,
+  signal?: AbortSignal,
+) {
+  let session = owned("assessment_sessions", courseId, sessionId);
+  if (session.status !== "active") return publicSession(courseId, sessionId);
+  const ids: string[] = JSON.parse(session.question_ids),
+    state = JSON.parse(session.practice_state),
+    index = state.index || 0;
+  if (ids[index] !== questionId) return publicSession(courseId, sessionId);
+  if (
+    !state.unsure?.[questionId] &&
+    !one(
+      "SELECT id FROM attempts WHERE session_id=? AND question_id=?",
+      sessionId,
+      questionId,
+    )
+  )
+    throw new Error("Answer or choose ‘I’m not sure’ before continuing.");
+  if (index < ids.length - 1) return advancePractice(courseId, sessionId);
+  const { conceptualDiagnosticSnapshot } = await import("./conceptual");
+  const snapshot = conceptualDiagnosticSnapshot(courseId, session);
+  if (snapshot.complete)
+    return completeDiagnostic(courseId, sessionId, snapshot.reason);
+  await queueDiagnosticPreparation(courseId, sessionId);
+  signal?.throwIfAborted();
+  session = owned("assessment_sessions", courseId, sessionId);
+  if (session.status !== "active") return publicSession(courseId, sessionId);
+  const plan = JSON.parse(session.practice_plan) as PracticePlan,
+    target = nextConceptualTarget(courseId, plan, session);
+  if (!target)
+    return completeDiagnostic(courseId, sessionId, "initial_profile_ready");
+  const [qid] = await questionsForPlan(
+    courseId,
+    { ...plan, targets: [target] },
+    signal,
+  );
+  signal?.throwIfAborted();
+  return sqlite.transaction(() => {
+    const current = owned("assessment_sessions", courseId, sessionId),
+      latest = JSON.parse(current.practice_state);
+    if (
+      current.status !== "active" ||
+      JSON.parse(current.question_ids)[latest.index || 0] !== questionId
+    )
+      return publicSession(courseId, sessionId);
+    const freshPlan = JSON.parse(current.practice_plan);
+    freshPlan.targets.push({
+      ...target,
+      difficulty: owned("questions", courseId, qid).difficulty,
+    });
+    run(
+      "UPDATE assessment_sessions SET question_ids=?,practice_plan=?,practice_state=? WHERE id=?",
+      JSON.stringify([...ids, qid]),
+      JSON.stringify(freshPlan),
+      JSON.stringify({ ...latest, index: index + 1 }),
+      sessionId,
+    );
+    return publicSession(courseId, sessionId);
+  })();
 }

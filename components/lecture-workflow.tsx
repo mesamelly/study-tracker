@@ -51,6 +51,7 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
     (session) =>
       session.status === "active" &&
       JSON.parse(session.practice_plan || "{}").diagnosticVersion === 2 &&
+      JSON.parse(session.practice_plan || "{}").conceptualPolicy === 3 &&
       sessionLectureId(session, data.concepts) === lectureId &&
       JSON.parse(session.practice_plan || "{}").lectureId === lectureId,
   );
@@ -58,7 +59,7 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
     (session) =>
       session.status === "active" &&
       sessionLectureId(session, data.concepts) === lectureId &&
-      JSON.parse(session.practice_plan || "{}").diagnosticVersion !== 2,
+      JSON.parse(session.practice_plan || "{}").conceptualPolicy !== 3,
   );
   const resume = (sessionId: string) =>
     go({
@@ -88,7 +89,7 @@ export function LecturePracticeButton({ lectureId }: { lectureId: string }) {
               lectureId,
               kind: "diagnostic",
               mode: "learning",
-              count: 6,
+              count: 1,
               diagnosticVersion: 2,
               difficulty: "auto",
             });
